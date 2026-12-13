@@ -1,0 +1,192 @@
+{
+  "85M_bf16_ptpt_topk": {
+    "method": "85M_bf16_ptpt_topk",
+    "best_val_ppl": 49.4,
+    "final_val_ppl": 49.4,
+    "peak_vram_mb": 4249.7,
+    "elapsed_sec": 761.6,
+    "history": [
+      {
+        "step": 250,
+        "val_loss": 3.9198,
+        "val_ppl": 50.39,
+        "active_planes": 3,
+        "peak_vram_mb": 4249.7
+      },
+      {
+        "step": 500,
+        "val_loss": 3.9228,
+        "val_ppl": 50.54,
+        "active_planes": 3,
+        "peak_vram_mb": 4249.7
+      },
+      {
+        "step": 750,
+        "val_loss": 4.0348,
+        "val_ppl": 56.53,
+        "active_planes": 3,
+        "peak_vram_mb": 4249.7
+      },
+      {
+        "step": 1000,
+        "val_loss": 3.9865,
+        "val_ppl": 53.87,
+        "active_planes": 2,
+        "peak_vram_mb": 4249.7
+      },
+      {
+        "step": 1250,
+        "val_loss": 4.0291,
+        "val_ppl": 56.21,
+        "active_planes": 2,
+        "peak_vram_mb": 4249.7
+      },
+      {
+        "step": 1500,
+        "val_loss": 3.9,
+        "val_ppl": 49.4,
+        "active_planes": 1,
+        "peak_vram_mb": 4249.7
+      }
+    ]
+  },
+  "85M_bf16_bitnet_ste": {
+    "method": "85M_bf16_bitnet_ste",
+    "best_val_ppl": 13.91,
+    "final_val_ppl": 13.91,
+    "peak_vram_mb": 4645.5,
+    "elapsed_sec": 723.4,
+    "history": [
+      {
+        "step": 250,
+        "val_loss": 3.7994,
+        "val_ppl": 44.67,
+        "active_planes": 1,
+        "peak_vram_mb": 4645.5
+      },
+      {
+        "step": 500,
+        "val_loss": 3.2488,
+        "val_ppl": 25.76,
+        "active_planes": 1,
+        "peak_vram_mb": 4645.5
+      },
+      {
+        "step": 750,
+        "val_loss": 2.9574,
+        "val_ppl": 19.25,
+        "active_planes": 1,
+        "peak_vram_mb": 4645.5
+      },
+      {
+        "step": 1000,
+        "val_loss": 2.7641,
+        "val_ppl": 15.86,
+        "active_planes": 1,
+        "peak_vram_mb": 4645.5
+      },
+      {
+        "step": 1250,
+        "val_loss": 2.6723,
+        "val_ppl": 14.47,
+        "active_planes": 1,
+        "peak_vram_mb": 4645.5
+      },
+      {
+        "step": 1500,
+        "val_loss": 2.6327,
+        "val_ppl": 13.91,
+        "active_planes": 1,
+        "peak_vram_mb": 4645.5
+      }
+    ]
+  },
+  "bf16_ptpt_topk": {
+    "method": "bf16_ptpt_topk",
+    "best_val_ppl": 9.86,
+    "final_val_ppl": 9.86,
+    "elapsed_sec": 484.0,
+    "history": [
+      {
+        "step": 500,
+        "val_loss": 3.2932,
+        "val_ppl": 26.93,
+        "active_planes": 3
+      },
+      {
+        "step": 1000,
+        "val_loss": 2.7678,
+        "val_ppl": 15.92,
+        "active_planes": 3
+      },
+      {
+        "step": 1500,
+        "val_loss": 2.5304,
+        "val_ppl": 12.56,
+        "active_planes": 3
+      },
+      {
+        "step": 2000,
+        "val_loss": 2.402,
+        "val_ppl": 11.04,
+        "active_planes": 2
+      },
+      {
+        "step": 2500,
+        "val_loss": 2.3383,
+        "val_ppl": 10.36,
+        "active_planes": 2
+      },
+      {
+        "step": 3000,
+        "val_loss": 2.2888,
+        "val_ppl": 9.86,
+        "active_planes": 1
+      }
+    ]
+  },
+  "bf16_bitnet_ste": {
+    "method": "bf16_bitnet_ste",
+    "best_val_ppl": 10.07,
+    "final_val_ppl": 10.07,
+    "elapsed_sec": 461.6,
+    "history": [
+      {
+        "step": 500,
+        "val_loss": 3.288,
+        "val_ppl": 26.79,
+        "active_planes": 1
+      },
+      {
+        "step": 1000,
+        "val_loss": 2.7966,
+        "val_ppl": 16.39,
+        "active_planes": 1
+      },
+      {
+        "step": 1500,
+        "val_loss": 2.5664,
+        "val_ppl": 13.02,
+        "active_planes": 1
+      },
+      {
+        "step": 2000,
+        "val_loss": 2.4322,
+        "val_ppl": 11.38,
+        "active_planes": 1
+      },
+      {
+        "step": 2500,
+        "val_loss": 2.3405,
+        "val_ppl": 10.39,
+        "active_planes": 1
+      },
+      {
+        "step": 3000,
+        "val_loss": 2.3098,
+        "val_ppl": 10.07,
+        "active_planes": 1
+      }
+    ]
+  }
+}

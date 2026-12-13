@@ -1,0 +1,181 @@
+{
+  "ptpt_2to1": {
+    "method": "ptpt_2to1",
+    "best_val_ppl": 10.68,
+    "final_val_ppl": 10.68,
+    "history": [
+      {
+        "step": 250,
+        "val_loss": 3.9968,
+        "val_ppl": 54.42,
+        "active_planes": 2
+      },
+      {
+        "step": 500,
+        "val_loss": 3.5235,
+        "val_ppl": 33.9,
+        "active_planes": 2
+      },
+      {
+        "step": 750,
+        "val_loss": 3.2026,
+        "val_ppl": 24.6,
+        "active_planes": 2
+      },
+      {
+        "step": 1000,
+        "val_loss": 2.9607,
+        "val_ppl": 19.31,
+        "active_planes": 2
+      },
+      {
+        "step": 1250,
+        "val_loss": 2.8001,
+        "val_ppl": 16.45,
+        "active_planes": 2
+      },
+      {
+        "step": 1500,
+        "val_loss": 2.6496,
+        "val_ppl": 14.15,
+        "active_planes": 2
+      },
+      {
+        "step": 1750,
+        "val_loss": 2.5458,
+        "val_ppl": 12.75,
+        "active_planes": 2
+      },
+      {
+        "step": 2000,
+        "val_loss": 2.4821,
+        "val_ppl": 11.97,
+        "active_planes": 2
+      },
+      {
+        "step": 2250,
+        "val_loss": 2.4345,
+        "val_ppl": 11.41,
+        "active_planes": 2
+      },
+      {
+        "step": 2500,
+        "val_loss": 2.4273,
+        "val_ppl": 11.33,
+        "active_planes": 2
+      },
+      {
+        "step": 2750,
+        "val_loss": 2.3709,
+        "val_ppl": 10.71,
+        "active_planes": 1
+      },
+      {
+        "step": 3000,
+        "val_loss": 2.3684,
+        "val_ppl": 10.68,
+        "active_planes": 1
+      }
+    ]
+  },
+  "85M_ptpt_topk": {
+    "method": "85M_ptpt_topk",
+    "best_val_ppl": 59.96,
+    "final_val_ppl": 59.96,
+    "peak_vram_mb": 3970.0,
+    "history": [
+      {
+        "step": 250,
+        "val_loss": 4.2783,
+        "val_ppl": 72.12,
+        "active_planes": 3,
+        "peak_vram_mb": 3970.0
+      },
+      {
+        "step": 500,
+        "val_loss": 4.1848,
+        "val_ppl": 65.68,
+        "active_planes": 3,
+        "peak_vram_mb": 3970.0
+      },
+      {
+        "step": 750,
+        "val_loss": 4.1617,
+        "val_ppl": 64.18,
+        "active_planes": 3,
+        "peak_vram_mb": 3970.0
+      },
+      {
+        "step": 1000,
+        "val_loss": 4.1701,
+        "val_ppl": 64.72,
+        "active_planes": 2,
+        "peak_vram_mb": 3970.0
+      },
+      {
+        "step": 1250,
+        "val_loss": 4.1234,
+        "val_ppl": 61.77,
+        "active_planes": 2,
+        "peak_vram_mb": 3970.0
+      },
+      {
+        "step": 1500,
+        "val_loss": 4.0937,
+        "val_ppl": 59.96,
+        "active_planes": 1,
+        "peak_vram_mb": 3970.0
+      }
+    ]
+  },
+  "85M_bitnet_ste": {
+    "method": "85M_bitnet_ste",
+    "best_val_ppl": 29.7,
+    "final_val_ppl": 29.7,
+    "peak_vram_mb": 4794.4,
+    "history": [
+      {
+        "step": 250,
+        "val_loss": 4.2957,
+        "val_ppl": 73.38,
+        "active_planes": 1,
+        "peak_vram_mb": 4794.4
+      },
+      {
+        "step": 500,
+        "val_loss": 3.9212,
+        "val_ppl": 50.46,
+        "active_planes": 1,
+        "peak_vram_mb": 4794.4
+      },
+      {
+        "step": 750,
+        "val_loss": 3.6768,
+        "val_ppl": 39.52,
+        "active_planes": 1,
+        "peak_vram_mb": 4794.4
+      },
+      {
+        "step": 1000,
+        "val_loss": 3.5336,
+        "val_ppl": 34.25,
+        "active_planes": 1,
+        "peak_vram_mb": 4794.4
+      },
+      {
+        "step": 1250,
+        "val_loss": 3.4183,
+        "val_ppl": 30.52,
+        "active_planes": 1,
+        "peak_vram_mb": 4794.4
+      },
+      {
+        "step": 1500,
+        "val_loss": 3.391,
+        "val_ppl": 29.7,
+        "active_planes": 1,
+        "peak_vram_mb": 4794.4
+      }
+    ]
+  }
+}
