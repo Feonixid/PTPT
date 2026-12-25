@@ -1,6 +1,6 @@
 \documentclass[11pt]{article}
 \usepackage[margin=1in]{geometry}
-\usepackage{amsmath,amssymb}
+\usepackage{amsmath,amssymb,amsfonts}
 \usepackage{algorithm}
 \usepackage{algorithmic}
 \usepackage{booktabs}
@@ -8,6 +8,7 @@
 \usepackage{hyperref}
 \usepackage{microtype}
 \usepackage{xcolor}
+\usepackage{multirow}
 
 \hypersetup{
   colorlinks=true,
@@ -16,266 +17,369 @@
   linkcolor=blue!60!black
 }
 
-\title{Progressive Balanced-Ternary Annealing Closes the From-Scratch Gap in Master-Free 1.58-Bit Language Model Training}
+\title{PTPT-Ortho-Pre: Effective-Rank Self-Gated Spectral Voting\\for Master-Free 1.58-Bit Language Model Pre-Training\\at 150M Scale}
 \author{Laerti Shabani \\ \small (Independent Researcher)}
-\date{December 13, 2026}
+\date{December 25, 2026}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-Training 1.58-bit ternary language models such as BitNet b1.58 eliminates floating-point multiplications at inference time, but standard training still maintains full-precision master weights and Adam optimizer states ($\sim$12--16 bytes per parameter). Recent master-free methods replace master weights with integer vote counters or error-feedback loops, yet they consistently trail Straight-Through Estimator (STE) baselines when training language models from scratch. We hypothesize that this gap stems from early-training granularity shock: forcing random initial weights onto a 3-state grid ($\{-1, 0, +1\}$) from step zero causes noisy updates to stall or thrash. We introduce \emph{Progressive Trit-Plane Master-Free Training} (\texttt{PTPT}), which represents each ternary weight during training as $K = 3 \to 2 \to 1$ coupled balanced-ternary planes stored in a single \texttt{int8} integer $Z = 9t_0 + 3t_1 + t_2 \in [-13, 13]$, updated via per-row top-$k$ sign-vote counters (\texttt{int8} in \texttt{PTPT-TopK}, or nibble-packed 4-bit \texttt{uint8} in \texttt{PTPT-4Bit}), and smoothly annealed to a single pure 1.58-bit plane by the end of training. Across three random seeds on TinyStories (30M tokens, 3,000 steps), \texttt{PTPT-TopK} reaches $9.73 \pm 0.09$ validation perplexity with $42.09\%$ zero-weight sparsity and zero FP32 master weights, outperforming both a single-plane vote baseline (\texttt{TBP}, $11.94 \pm 0.19$) and BitNet STE+Adam ($11.34 \pm 0.15$, and $10.11$ at a tuned learning rate). \texttt{PTPT-4Bit} fits vote counters into 0.5 bytes/parameter ($0.75$ bytes/parameter total backbone state at convergence), reaches $10.83 \pm 0.21$ perplexity, and reduces peak GPU VRAM by 855.6\,MB over BitNet STE at 85M backbone parameters. We also document where naive formulations fail---dense error-feedback and stochastic rounding on CIFAR-10, dataset-repetition overfitting on WikiText-2, and a width-dependent scale-factor instability at 85M backbone parameters that is resolved by a scale-invariant update rule.
+Training 1.58-bit ternary language models from scratch eliminates floating-point multiplications at inference time, but standard Straight-Through Estimator (STE) recipes such as BitNet b1.58 still keep full-precision master weights and AdamW states ($\sim$12--16 bytes per parameter). In earlier work, Progressive Balanced-Ternary Annealing (\texttt{PTPT}, $K=3\to 2\to 1$) closed the master-free gap on TinyStories, yet at 152M total parameters on non-repeating web and encyclopedia corpora we find that the multi-plane curriculum degrades badly and becomes unstable across seeds ($169.22 \pm 47.93$ perplexity on FineWeb-Edu at 20,000 steps). We propose \texttt{PTPT-Ortho-Pre}, a master-free, momentum-free training rule with zero extra persistent state bytes. It combines direct-to-ternary ($K=1$) bilinear scale-factored weights ($\gamma_r c_j z_{rj}$, $\log_2 3 \approx 1.585$ bits/weight) and inverse-learning-rate vote-threshold annealing with decoupled column-RMS preconditioning (updated only from raw gradients) and effective-rank self-gated residual spectral voting via two damped quintic Newton--Schulz iterations. Across 36 completed runs (3 seeds $\times$ 3 strictly non-repeating datasets $\times$ 4 methods, zero epoch repetition) on a single RTX~5060~Ti (16\,GB), \texttt{PTPT-Ortho-Pre} outperforms the unmodified official BitNet b1.58 STE baseline on every seed and every dataset: $72.47 \pm 0.63$ vs.\ $74.29 \pm 0.26$ on FineWeb-Edu 20k ($-2.45\%$, $1.45\times$ faster, $-2.16$\,GB peak VRAM), $115.43 \pm 0.92$ vs.\ $125.83 \pm 0.86$ on FineWeb-General 10k ($-8.26\%$, $1.38\times$ faster), and $48.32 \pm 0.17$ vs.\ $53.79 \pm 0.18$ on WikiText-103 10k ($-10.17\%$, $1.44\times$ faster), while reducing static training state by $2.18\times$ ($837.5$ vs.\ $1,828.9$\,MB) and lowering perplexity by $25.8\%$--$57.2\%$ relative to the original $K=3\to 2\to 1$ \texttt{PTPT} schedule.
 \end{abstract}
 
 \section{Introduction}
 
-Ternary neural networks, popularized at language-model scale by BitNet b1.58 \cite{ma2024bitnet}, constrain weights to $\{-1, 0, +1\}$ ($\log_2 3 \approx 1.58$ bits per parameter) so matrix multiplications reduce to additions, subtractions, and zero-skips. During training, however, BitNet b1.58 relies on the Straight-Through Estimator (STE) paired with full-precision (FP32 or BF16) master weights and Adam optimizer states. Because rounding has zero derivative almost everywhere, small gradient steps must accumulate in high-precision shadow buffers before crossing a quantization boundary, consuming 12--16 bytes per parameter and erasing much of the memory advantage during training.
+Native 1.58-bit ternary language models such as BitNet b1.58 \cite{ma2024bitnet} restrict weights to $\{-1, 0, +1\}$ ($\log_2 3 \approx 1.584963$ bits/parameter), replacing matrix-multiplication multiply-accumulates with additions, subtractions, and zero-skips. During pre-training, however, BitNet b1.58 still relies on the Straight-Through Estimator (STE) with FP32 or BF16 master weights and AdamW moments ($\sim$12--16 bytes per parameter). That shadow state erases much of the memory savings during training and adds noticeable memory-bandwidth overhead on every step.
 
-Recent work has attacked this bottleneck by removing master weights altogether. Ternary Backpropagation (\texttt{TBP}) \cite{desousa2026tbp} treats per-row top-$k$ gradients as directional votes stored in 4--6 bit counters; Two-Timescale Threshold Flips (\texttt{TTF}) \cite{guzeldereli2026ttf} integrates normalized gradients in a low-rank leaky accumulator; Error-Compensating Optimizers (\texttt{ECO}) \cite{nikdan2026eco} route quantization error into momentum; and Direct Quantized Training (\texttt{DQT}) \cite{zhao2024dqt} applies stochastic rounding directly to quantized weights. Each approach works well in its target regime---fine-tuning, FP8/INT4, or 8-bit pre-training---but struggles when training strictly 1.58-bit language models from scratch, leaving a persistent perplexity gap relative to STE+Adam.
+Master-free ternary methods remove shadow master weights by storing only discrete ternary codes and compact integer accumulators such as per-weight vote counters \cite{desousa2026tbp,guzeldereli2026ttf}. Our previous paper, \emph{Progressive Balanced-Ternary Annealing} (\texttt{PTPT}) \cite{shabani2026ptpt}, showed that annealing $K=3\to 2\to 1$ coupled balanced-ternary planes with \texttt{int8} top-$k$ sign-vote counters outperforms STE baselines on TinyStories (30M total / 10.6M backbone parameters).
 
-We test a simple diagnosis for this failure: a 3-state grid is too coarse for early optimization from random initialization, even though it is sufficient at convergence. Drawing on multi-plane ternary decompositions used in post-training quantization \cite{xiao2025ptqtp}, we parameterize each weight during training as a balanced-ternary integer $Z \in [-13, 13]$ encoding three coupled ternary planes ($Z = 9t_0 + 3t_1 + t_2$), and smoothly anneal the finer planes ($t_2$, then $t_1$) to zero over training. Combined with per-row top-$k$ sign-vote accumulation, this provides 27 discrete levels early in training while collapsing to a standard 1.58-bit BitNet model at convergence.
+When we scaled that setup to 152M total parameters (100.7M ternary backbone parameters) on strictly non-repeating text streams (81.9M--163.8M unique tokens, zero epoch repetition), two issues showed up clearly:
+\begin{enumerate}
+    \item \textbf{Multi-plane curriculum collapse.} Original $K=3\to 2\to 1$ \texttt{PTPT} spends most of training adjusting finer planes ($t_1, t_2$) that inference later drops. On FineWeb-Edu 20k it finishes at $169.22 \pm 47.93$ perplexity (versus $66.42 \pm 0.54$ for BF16), and on FineWeb-General 10k at $189.78 \pm 12.32$ (versus $113.86 \pm 1.60$).
+    \item \textbf{Early spectral starvation versus late noise whitening.} Even when training directly at $K=1$, early 150M gradients are strongly low-rank dominated ($\sigma_1 / \sigma_{\mathrm{med}} > 10^3$ in our gradient probe), so a few singular directions absorb most of the per-row top-$k$ vote budget. Running 5-step quintic Newton--Schulz orthogonalization (as in Muon \cite{jordan2024muon}) on the transient gradient matrix speeds up early convergence noticeably ($-65.5$ ppl at step 500 on FineWeb-Edu). Because \texttt{PTPT} keeps no momentum buffer, however, leaving orthogonalization on late in training amplifies the isotropic minibatch noise tail up to singular value $\sim 1$, costing $+15.3$ ppl by step 10,000 ($105.08$ vs.\ $89.75$). A fixed step-fraction cutoff works at 10k (cutoff step 1,500) but creates a sharp handoff shock when the horizon doubles to 20k (cutoff step 3,000).
+\end{enumerate}
+
+We address both issues with \texttt{PTPT-Ortho-Pre}, without adding any persistent state bytes or changing the deployed 1.585-bit weight representation:
+\begin{itemize}
+    \item \textbf{Direct $K=1$ bilinear factorization and LR-coupled thresholds.} We train the deployed ternary code from step 0 as $W_{rj} = \gamma_r c_j z_{rj}$ and raise the integer vote threshold inversely to AdamW's cosine LR multiplier ($T: 12 \to 64$, \texttt{inv\_lr}).
+    \item \textbf{Raw-gradient-decoupled column preconditioning.} Both the continuous scales ($\gamma_r, c_j$) and the column gradient-RMS EMA $v_{\mathrm{col}}$ are updated strictly from the raw gradient $G$. Orthogonalization operates on the column-preconditioned transient matrix $G \odot v_{\mathrm{col}}^{-1/2}$, avoiding scale jumps as orthogonalization fades.
+    \item \textbf{Effective-rank self-gated residual spectral voting.} Reusing the Gram matrix $A_0 = \hat{P}\hat{P}^\top$ already computed in Newton--Schulz, each layer tracks its live normalized participation ratio $r_{\mathrm{norm}} = (\|A_0\|_F^2 \cdot \min(m,n))^{-1}$ (cached every 16 steps to avoid per-step GPU--CPU synchronization) and smoothly blends a damped 2-step Newton--Schulz output with the raw preconditioned gradient.
+\end{itemize}
 
 \paragraph{Contributions.}
-\begin{itemize}
-    \item We introduce \texttt{PTPT-TopK} and \texttt{PTPT-4Bit}, combining $K = 3 \to 2 \to 1$ balanced-ternary plane annealing with master-free top-$k$ sign-vote updates (\texttt{int8} or nibble-packed 4-bit \texttt{uint8}) and an exact 27-entry lookup table for fast \texttt{bfloat16} execution.
-    \item On TinyStories (3 seeds, 30M tokens), \texttt{PTPT-TopK} achieves $9.73 \pm 0.09$ perplexity ($42.09\%$ sparsity), beating both \texttt{TBP} ($11.94 \pm 0.19$) and BitNet STE ($11.34 \pm 0.15$; $10.11$ tuned), while \texttt{PTPT-4Bit} achieves $10.83 \pm 0.21$ perplexity at 0.75 bytes/parameter final backbone state.
-    \item We isolate what drives the gain via plane-count ($K = 1, 2, 3$), schedule, and update-rule ablations on TinyStories and CIFAR-10, and diagnose both microbatch-noise sensitivity and a width-dependent scale-factor instability at 85M backbone parameters, resolving the latter with a scale-invariant update rule.
-\end{itemize}
+\begin{enumerate}
+    \item We formulate \texttt{PTPT-Ortho-Pre}, a master-free, momentum-free spectral-voting rule for 1.58-bit ternary pre-training, implemented with fused Triton kernels and verified by unit tests (6/6 passing) and bit-exact CUDA/PyTorch parity checks.
+    \item We measure live 150M gradient spectra ($r_{\mathrm{norm}}$ rising from $0.0012$ at step 1 to $0.0066$ preconditioned at step 200), document the noise-whitening collapse of always-on orthogonalization and the step-3k handoff shock of fixed cutoffs, and show how damped, decoupled, self-gated spectral voting removes both ($76.37 \to 72.84 \to 71.87$ ppl at 20k).
+    \item We evaluate a 36-run suite (3 seeds $\times$ 3 strictly non-repeating datasets $\times$ 4 methods) on a single 16\,GB GPU. \texttt{PTPT-Ortho-Pre} beats the official BitNet b1.58 STE baseline on all 9 seeds ($-2.45\%$ to $-10.17\%$ ppl, $1.38$--$1.45\times$ faster, $-2.16$\,GB peak VRAM, $2.18\times$ smaller static training state) and improves on original $K=3\to 2\to 1$ \texttt{PTPT} by $25.8\%$--$57.2\%$ with $6.8$--$75.9\times$ lower seed variance.
+\end{enumerate}
 
-\section{Related Work}
+\section{Related Work and Novelty Boundary}
 
-\paragraph{1.58-bit LLMs and master-free training.}
-BitNet b1.58 \cite{ma2024bitnet} established that ternary transformers match FP16 baselines at scale when trained with STE and high-precision master weights. To eliminate master weights, \texttt{ECO} \cite{nikdan2026eco} feeds quantization error into optimizer momentum (near-lossless for FP8/INT4, though coarse 3-state errors overwhelm momentum in ternary regimes), and \texttt{DQT} \cite{zhao2024dqt} uses stochastic rounding directly on quantized weights (stabilizing at 8-bit). Closer to our setting, \texttt{TBP} \cite{desousa2026tbp} and \texttt{TTF} \cite{guzeldereli2026ttf} replace master weights with integer vote counters or low-rank leaky accumulators, but \texttt{TBP} trails STE+Adam when training language models from scratch.
+\paragraph{1.58-bit and master-free training.}
+BitNet b1.58 \cite{ma2024bitnet} showed that ternary transformers can match FP16 language models when trained with STE, per-tensor absmean weight quantization, per-token absmax INT8 activations, and full-precision master weights with AdamW. Master-free methods remove shadow weights through error feedback into momentum (\texttt{ECO} \cite{nikdan2026eco}), stochastic rounding (\texttt{DQT} \cite{zhao2024dqt}), integer vote counters (\texttt{TBP} \cite{desousa2026tbp}), or low-rank leaky accumulators (\texttt{TTF} \cite{guzeldereli2026ttf}). Original \texttt{PTPT} \cite{shabani2026ptpt} paired balanced-ternary $K=3\to 2\to 1$ annealing with top-$k$ sign voting.
 
-\paragraph{Multi-plane ternary representations.}
-Decomposing weight matrices into sums of ternary planes ($\sum_k \alpha_k T_k$) has been used to improve post-training quantization accuracy in \texttt{PTQTP} \cite{xiao2025ptqtp}. To our knowledge, multi-plane balanced-ternary annealing ($K = 3 \to 2 \to 1$) has not been combined with master-free top-$k$ sign-vote updates as a from-scratch training curriculum.
+\paragraph{Spectral orthogonalization.}
+Muon \cite{jordan2024muon} applies 5-step quintic Newton--Schulz orthogonalization to an FP32/BF16 SGD-momentum buffer for continuous 2D hidden matrices, paired with AdamW for embeddings and norms. Because Muon operates on a smoothed momentum buffer for continuous weights, it does not encounter the single-minibatch noise-whitening failure of momentum-free vote counters, nor does it need to decouple continuous scale updates from discrete voting.
 
-\section{Method}
+\begin{table}[t]
+\centering
+\caption{Comparison with closest prior work. \texttt{PTPT-Ortho-Pre} uses no master weights, no momentum buffer, and zero extra persistent state bytes over base \texttt{PTPT}.}
+\label{tab:novelty}
+\small
+\setlength{\tabcolsep}{4pt}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+Method & Master-free & Momentum-free & Exact 1.585b train & Spectral ortho & Self-gated $r_{\mathrm{norm}}$ \\
+\midrule
+BitNet b1.58 STE \cite{ma2024bitnet} & No (FP32+Adam) & No & No (infer only) & No & No \\
+Muon \cite{jordan2024muon} & No (continuous) & No (EMA mom.) & No (BF16/FP32) & Yes (always-on) & No \\
+ECO \cite{nikdan2026eco} & Yes (FP8/INT4) & No (error in mom.) & No & No & No \\
+TBP \cite{desousa2026tbp} & Yes & Yes & Yes & No & No \\
+Original PTPT \cite{shabani2026ptpt} & Yes & Yes & $K=3\to 2\to 1$ & No & No \\
+\textbf{\texttt{PTPT-Ortho-Pre} (Ours)} & \textbf{Yes} & \textbf{Yes} & \textbf{Yes (step 0)} & \textbf{Yes (damped NS-2)} & \textbf{Yes (per-layer)} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
 
-\subsection{Balanced-Ternary Multi-Plane Parameterization}
-For a linear layer with $d_{\text{in}}$ inputs and $d_{\text{out}}$ outputs, we store no floating-point master weights. Instead, each weight is stored as a signed \texttt{int8} integer $Z \in [-13, 13]$, which has a unique base-3 balanced-ternary expansion:
+\paragraph{What we claim (and do not claim).}
+Per-weight vote counters, per-row top-$k$ selection, thresholds, and diagonal row/column scaling ($\gamma_r c_j$) are existing prior art (\texttt{TBP}, \texttt{TTF}, \texttt{SINQ}). Our new contributions are: (1) an empirical falsification of the $K=3\to 2\to 1$ curriculum at 150M non-repeating scale; (2) decoupled raw-$v_{\mathrm{col}}$ / raw-scale transient spectral voting using damped 2-step Newton--Schulz and residual mixing with zero extra persistent state; and (3) horizon-invariant participation-ratio self-gating that removes momentum-free noise whitening without a momentum buffer or a tuned horizon cutoff.
+
+\section{Method: \texttt{PTPT-Ortho-Pre}}
+
+\subsection{Direct-to-Ternary Bilinear Parameterization}
+For every linear projection ($d_{\mathrm{out}} \times d_{\mathrm{in}}$) in the Transformer backbone, \texttt{PTPT-Ortho-Pre} initializes and trains directly at $K=1$ ($z_{rj} \in \{-1, 0, +1\}$, stored as \texttt{int8}) with a master-free per-row scale $\gamma \in \mathbb{R}_{>0}^{d_{\mathrm{out}}}$ and an RMS-normalized per-input-column scale $c \in \mathbb{R}_{>0}^{d_{\mathrm{in}}}$:
 \begin{equation}
-Z = 9 t_0 + 3 t_1 + t_2, \qquad t_0, t_1, t_2 \in \{-1, 0, +1\}.
+W_{rj} = \gamma_r \, c_j \, z_{rj}, \qquad \sqrt{\tfrac{1}{d_{\mathrm{in}}} \sum_{j=1}^{d_{\mathrm{in}}} c_j^2} = 1.
 \end{equation}
-Decoding $Z \mapsto (t_0, t_1, t_2)$ uses pure integer arithmetic by shifting $u = Z + 13 \in [0, 26]$:
-\begin{equation}
-t_2 = (u \bmod 3) - 1, \qquad t_1 = (\lfloor u / 3 \rfloor \bmod 3) - 1, \qquad t_0 = (\lfloor u / 9 \rfloor \bmod 3) - 1.
-\end{equation}
-During training, the effective weight matrix used in the forward and backward passes is:
-\begin{equation}
-W_{\text{eff}} = \gamma \odot \left( t_0 + \beta_1(p) \frac{t_1}{3} + \beta_2(p) \frac{t_2}{9} \right),
-\end{equation}
-where $\gamma \in \mathbb{R}_{>0}^{d_{\text{out}} \times 1}$ is a continuous per-row scale factor and $\beta_1(p), \beta_2(p) \in [0, 1]$ are annealing coefficients governed by training progress $p \in [0, 1]$. Following BitNet b1.58, inputs pass through RMSNorm and per-token absmax \texttt{INT8} activation quantization before linear projection. A custom autograd function captures $\nabla_{W_{\text{eff}}} \mathcal{L}$ directly during backpropagation (casting saved tensors to the incoming gradient dtype under \texttt{bfloat16} autocast and accumulating in \texttt{float32}) without allocating a persistent FP32 weight tensor.
+The ternary matrix stores exact $\log_2 3 = 1.584963$ bits/weight at inference, plus the small row/column scale vectors ($<0.2\%$ overhead). Inputs pass through \texttt{RMSNorm} and per-token absmax \texttt{INT8} activation quantization. A custom autograd function recomputes $W$ during backward so no persistent FP32 weight copy is stored in VRAM.
 
-\subsection{Smooth Plane Annealing ($K = 3 \to 2 \to 1$)}
-We use a piecewise-linear annealing schedule: $\beta_2(p)$ stays at $1.0$ for $p < 0.30$ and decays linearly to $0.0$ over $p \in [0.30, 0.55]$; $\beta_1(p)$ stays at $1.0$ for $p < 0.55$ and decays linearly to $0.0$ over $p \in [0.55, 0.85]$. When $\beta_2$ reaches $0$, we collapse $Z \leftarrow 3t_0 + t_1 \in [-4, 4]$ ($K = 2$) and reset the vote counter; when $\beta_1$ reaches $0$, we collapse $Z \leftarrow t_0 \in \{-1, 0, +1\}$ ($K = 1$) and reset the vote counter. For the final $15\%$ of training, $W_{\text{eff}} = \gamma \odot t_0$, matching standard 1.58-bit BitNet inference.
+\subsection{Raw-Gradient Scale and \texttt{v\_col} Updates}
+Given the raw effective-weight gradient $G = \nabla_{\gamma_r z_{rj}} \mathcal{L} \in \mathbb{R}^{d_{\mathrm{out}} \times d_{\mathrm{in}}}$, all continuous statistics stay tied to $G$ rather than the orthogonalized vote matrix:
+\begin{align}
+g_{\gamma,r} &= \sum_j G_{rj} z_{rj}, \qquad
+\gamma \leftarrow \mathrm{clip}\!\left(\gamma - 0.5\,\eta \cdot \gamma \odot \mathrm{clip}\!\left(\frac{g_\gamma}{\mathrm{mean}(|g_\gamma|)+\epsilon}, -3, 3\right),\, 10^{-4},\, 2.0\right), \\
+v_{\mathrm{col}} &\leftarrow 0.99\,v_{\mathrm{col}} + 0.01\,\mathrm{mean}_{\mathrm{row}}(G^2), \qquad
+\mathrm{inv\_c} = \left(\frac{v_{\mathrm{col}}}{1 - 0.99^t} + 10^{-16}\right)^{-1/2}.
+\end{align}
+The column scale $c_j$ is updated in the same way from the raw gradient snapshot, clamped to $[0.25, 4.0]$, renormalized to unit RMS, and its removed scalar factor is folded into $\gamma$. Keeping $v_{\mathrm{col}}$ anchored to raw $G$ prevents column-scale discontinuities when spectral orthogonalization fades out.
 
-\subsection{Top-$k$ Sign-Vote Updates and 4-Bit Packing}
-Our early experiments with dense stochastic rounding and dense error-feedback showed that mini-batch gradient noise causes rapid thrashing across discrete states. We therefore adopt per-row top-$k$ sign voting \cite{desousa2026tbp}: at each step, only the top-$k$ largest-magnitude gradients per output row cast a $\pm 1$ vote in the direction $-\mathrm{sign}(\nabla_{W_{\text{eff}}}\mathcal{L})$ into a signed counter $V$. When $|V| \ge T_K$, $Z$ steps by $\mathrm{sign}(V)$ (clamped to the active grid $[-M_K, M_K]$ where $M_3=13, M_2=4, M_1=1$) and $V$ is reset to $0$. Thresholds scale with plane granularity:
-\begin{itemize}
-    \item \textbf{\texttt{PTPT-TopK} (\texttt{int8} counter):} $T_3 = 4$, $T_2 = 8$, $T_1 = 16$ with $k = 0.25\,d_{\text{in}}$ ($1.0$\,B/param counter state).
-    \item \textbf{\texttt{PTPT-4Bit} (nibble-packed \texttt{uint8} counter):} Two biased-8 counters in $[-7, +7]$ are packed per \texttt{uint8} byte ($0.5$\,B/param), with $T_3 = 4$, $T_2 = 6$, $T_1 = 7$. Because $T_1 = 7$ is noisier than $T_1 = 16$, we halve the vote fraction at $K = 1$ from $0.25$ to $0.125$, so each weight receives votes at half the rate and matches an effective threshold of $14$ in expectation inside 4 bits.
-\end{itemize}
-
-\subsection{Scale-Invariant $\gamma$ Update and 27-Entry LUT}
-To update the per-row scale $\gamma$ across varying layer widths, we use a relative update proportional to $\gamma$ itself:
+\subsection{Effective-Rank Self-Gated Residual Spectral Voting}
+We form the column-preconditioned transient matrix $P = G \odot \mathrm{inv\_c}^\top$ and normalize it to unit Frobenius norm $\hat{P} = P / (\|P\|_F + \epsilon)$, transposing when $d_{\mathrm{out}} > d_{\mathrm{in}}$ so the Gram matrix uses the smaller dimension. In BF16 on CUDA, we compute $A_0 = \hat{P}\hat{P}^\top$ and evaluate the layer's live normalized participation ratio:
 \begin{equation}
-\label{eq:gamma}
-\gamma \leftarrow \mathrm{clip}\!\left(\gamma - 0.5\,\eta \cdot \gamma \odot \mathrm{clip}\!\left(\frac{g_\gamma}{\mathrm{mean}(|g_\gamma|) + \epsilon}, -3, 3\right),\; 10^{-4},\; 2.0\right),
+\label{eq:rnorm}
+r_{\mathrm{norm}}(\hat{P}) = \frac{1}{\|A_0\|_F^2 \cdot \min(d_{\mathrm{out}}, d_{\mathrm{in}})} \in \left[\frac{1}{\min(d_{\mathrm{out}}, d_{\mathrm{in}})},\, 1\right].
 \end{equation}
-where $g_\gamma = \sum_j (\nabla_{W_{\text{eff}}}\mathcal{L})_{ij} (W_{\text{eff}}/\gamma)_{ij}$. Finally, to avoid recomputing integer division and modulo in $Z \mapsto (t_0, t_1, t_2)$ every forward pass, we precompute a 27-entry \texttt{float32} lookup table indexed by $Z + 13$ and update it whenever $(\beta_1, \beta_2)$ changes. Algorithm~\ref{alg:ptpt} summarizes one training step.
+Because $\|\hat{P}\|_F = 1$, $r_{\mathrm{norm}}$ approaches $0$ for low-rank spiky gradients (early training) and approaches $1$ for isotropic noise (late training). We set the mixing weight $\alpha \in [0, \alpha_{\max}]$ linearly against threshold $\tau_r$:
+\begin{equation}
+\label{eq:gate}
+\alpha = \alpha_{\max} \cdot \mathrm{clip}\!\left(1 - \frac{r_{\mathrm{norm}}(\hat{P})}{\tau_r},\, 0,\, 1\right),
+\end{equation}
+recomputing $r_{\mathrm{norm}}$ once every $M=16$ steps per layer and caching $\alpha$ in between. When $\alpha > 10^{-4}$, we run $S=2$ quintic Newton--Schulz iterations \cite{jordan2024muon} from $X_0 = \hat{P}$ (reusing $A_0$ on iteration 0):
+\begin{equation}
+A_i = X_i X_i^\top, \qquad X_{i+1} = 3.4445\,X_i + (-4.7750\,A_i + 2.0315\,A_i^2)\,X_i,
+\end{equation}
+and combine the result with $\hat{P}$ via a Frobenius-matched blend:
+\begin{equation}
+\label{eq:blend}
+G_{\mathrm{vote}} = (1 - \alpha)\,\hat{P} + \alpha\,\frac{X_S}{\|X_S\|_F + \epsilon}.
+\end{equation}
+Using $S=2$ rather than $S=5$ shrinks dominant outlier singular values without pulling tiny noise singular values up to $1$, while blending with $\hat{P}$ preserves exact first-order descent signal and avoids a hard switch.
+
+\subsection{LR-Coupled Top-$k$ Sign-Vote Update}
+Because $G_{\mathrm{vote}}$ is already column-preconditioned, we pass a vector of ones to the Triton vote kernel so columns are not normalized twice. In each output row, the top-$k$ entries ($k = 0.25\,d_{\mathrm{in}}$, deterministic ascending-column tie-breaking) add $-\mathrm{sign}(G_{\mathrm{vote}})$ to the signed \texttt{int8} counter $V \in [-127, 127]$. Entries with $|V| \ge T(p)$ flip $z \leftarrow \mathrm{clip}(z + \mathrm{sign}(V), -1, 1)$ and reset $V \leftarrow 0$. The threshold $T(p)$ rises from $T_0=12$ to $T_1=64$ inversely to AdamW's cosine LR multiplier:
+\begin{equation}
+T(p) = \frac{T_0}{(T_0/T_1) + (1 - T_0/T_1)\,\frac{1}{2}(1 + \cos(\pi p))}, \qquad p \in [0, 1].
+\end{equation}
+Algorithm~\ref{alg:orthopre} lists one complete update step.
 
 \begin{algorithm}[t]
-\caption{One training step of \texttt{PTPT-TopK} / \texttt{PTPT-4Bit}}
-\label{alg:ptpt}
+\caption{One training step of \texttt{PTPT-Ortho-Pre} (zero extra persistent state)}
+\label{alg:orthopre}
 \begin{algorithmic}[1]
-\REQUIRE Progress $p \in [0, 1]$, learning rate $\eta$, discrete state $Z \in [-M_K, M_K]$, vote buffer $V$, row scale $\gamma$
-\STATE Compute $(\beta_1, \beta_2)$ from annealing schedule; if $K=3$, update 27-entry LUT $L$
-\IF{$K=3$ and $\beta_2 \le 0$} \STATE $Z \leftarrow 3t_0 + t_1$; $V \leftarrow 0$; $K \leftarrow 2$ \ENDIF
-\IF{$K=2$ and $\beta_1 \le 0$} \STATE $Z \leftarrow t_0$; $V \leftarrow 0$; $K \leftarrow 1$ \ENDIF
-\STATE Forward: $W_{\text{eff}} \leftarrow \gamma \odot L[Z+13]$ (for $K=3$), quantize activations to \texttt{INT8}, compute $y = x_q W_{\text{eff}}^\top$
-\STATE Backward: capture $G = \nabla_{W_{\text{eff}}} \mathcal{L}$ directly via custom autograd
-\STATE Update $\gamma$ via scale-invariant rule (Eq.~\eqref{eq:gamma})
-\STATE Set $f \leftarrow 0.125$ if (\texttt{4Bit} and $K=1$) else $0.25$; select top-$f d_{\text{in}}$ indices per row of $|G|$
-\STATE Accumulate $-\mathrm{sign}(G)$ into $V$; flip $Z \leftarrow \mathrm{clip}(Z + \mathrm{sign}(V), -M_K, M_K)$ where $|V| \ge T_K$ and reset flipped entries of $V \leftarrow 0$
+\REQUIRE Progress $p \in [0,1]$, LR $\eta$, ternary state $z \in \{-1,0,1\}$, vote buffer $V$ (\texttt{int8}), row scale $\gamma$, col scale $c$, raw RMS EMA $v_{\mathrm{col}}$; defaults $S=2$, $\alpha_{\max}=0.5$, $\tau_r=0.025$, $M=16$
+\STATE Update $T(p)$ via \texttt{inv\_lr} schedule ($12 \to 64$)
+\STATE Forward: $W \leftarrow \gamma \odot z \odot c^\top$ (fused Triton LUT), quantize activations to \texttt{INT8}, compute $y = x_q W^\top$
+\STATE Backward: capture raw effective-weight gradient $G$ via custom autograd
+\STATE Update $\gamma$, $c$ (renormalized to unit RMS), and $v_{\mathrm{col}}$ strictly from raw $G$
+\STATE Form preconditioned matrix $\hat{P} \leftarrow (G \odot \mathrm{inv\_c}^\top) / \|G \odot \mathrm{inv\_c}^\top\|_F$
+\IF{step $\bmod\, M = 0$}
+    \STATE Compute $A_0 = \hat{P}\hat{P}^\top$ and $r_{\mathrm{norm}}$ (Eq.~\eqref{eq:rnorm}); cache $\alpha$ via Eq.~\eqref{eq:gate}
+\ENDIF
+\IF{$\alpha > 10^{-4}$}
+    \STATE Run $S=2$ quintic Newton--Schulz iterations in BF16; compute $G_{\mathrm{vote}}$ (Eq.~\eqref{eq:blend})
+\ELSE
+    \STATE $G_{\mathrm{vote}} \leftarrow G \odot \mathrm{inv\_c}^\top$
+\ENDIF
+\STATE Fused Triton top-$k$ vote kernel on $|G_{\mathrm{vote}}|$ (unit normalizer): accumulate $-\mathrm{sign}(G_{\mathrm{vote}})$ into $V$; flip $z$ where $|V| \ge \mathrm{round}(T(p))$ and reset flipped $V \leftarrow 0$
 \end{algorithmic}
 \end{algorithm}
 
-\subsection{Summary of Novelty Relative to Prior Work}
-While \texttt{PTPT} builds on per-row top-$k$ sign voting \cite{desousa2026tbp} and multi-plane ternary decompositions \cite{xiao2025ptqtp}, it introduces four components not combined in prior master-free training literature: (1) a $K = 3 \to 2 \to 1$ balanced-ternary training curriculum ($Z = 9t_0 + 3t_1 + t_2 \in [-13, 13]$) with smooth plane annealing to close \texttt{TBP}'s from-scratch language-modeling gap; (2) rate-matched 4-bit nibble-packed counters (\texttt{PTPT-4Bit}) that halve the vote fraction ($0.25 \to 0.125$) at $K = 1$ to emulate $T_1 = 14$ inside 4 bits; (3) a scale-invariant relative update for $\gamma$ (Eq.~\eqref{eq:gamma}) that prevents width-dependent oscillation at $d=768$; and (4) an exact 27-entry lookup table for fast \texttt{bfloat16} execution.
+\section{Experimental Protocol}
+
+\paragraph{Architecture and hardware.}
+All experiments run on one NVIDIA GeForce RTX~5060~Ti (16\,GB, PyTorch 2.14.1+cu130, Triton 3.9.0, \texttt{bfloat16} autocast). We use a 152M-class \texttt{MiniBitGPT} model: 8 Transformer blocks, $d=1024$, 16 attention heads, $4\times$ SiLU FFN, tied GPT-2 embeddings (\texttt{vocab=50,257}, \texttt{seq\_len=256}), batch size 32 (8,192 tokens/step), AdamW ($\beta=(0.9, 0.95)$, $\mathrm{lr}_{\mathrm{adam}}=6\cdot 10^{-4}$, 5\% warmup, cosine decay). Every method shares the exact same backbone topology, including external pre-RMSNorm blocks for comparability with \cite{shabani2026ptpt}. \texttt{bf16} and \texttt{bitnet\_ste} have $152.41$M trainable parameters; \texttt{PTPT} variants have $152.48$M total ($51.74$M trainable embeddings/norms + $100.74$M ternary backbone).
+
+\paragraph{Non-repeating datasets.}
+All runs use a deterministic shuffled non-overlapping window sampler (\texttt{NonRepeatingStream}, stride $257$) with zero repeated tokens (\texttt{stream\_epochs = 0}):
+\begin{itemize}
+    \item \texttt{fineweb\_edu\_180m} (\texttt{HuggingFaceFW/fineweb-edu}, \texttt{sample-10BT}): $180$M train / $2$M val tokens; 20,000 steps ($163.84$M unique tokens).
+    \item \texttt{fineweb\_general} (\texttt{HuggingFaceFW/fineweb}, \texttt{sample-10BT}): $100$M train / $1$M val tokens; 10,000 steps ($81.92$M unique tokens).
+    \item \texttt{wikitext103} (\texttt{Salesforce/wikitext}, \texttt{wikitext-103-raw-v1}): $100$M train / $1$M val tokens; 10,000 steps ($81.92$M unique tokens).
+\end{itemize}
+
+\paragraph{Methods.}
+Across seeds $\{42, 123, 456\}$ (36 completed runs), we compare: (1) \texttt{bf16} (16-bit full-precision reference); (2) \texttt{PTPT-Ortho-Pre} (ours, exact $1.584963$ bits/weight); (3) \texttt{bitnet\_ste} (the unmodified 29-line official BitNet b1.58 STE layer: per-tensor absmean weight quantizer, per-token absmax INT8 activation quantizer, FP32 master weights + AdamW); and (4) \texttt{ptpt\_orig} (original \cite{shabani2026ptpt} $K=3\to 2\to 1$, \texttt{late} schedule, stagger $0.12$, $\mathrm{lr}_{\mathrm{disc}}=0.0225$).
 
 \section{Results}
 
-All experiments were run on a single NVIDIA RTX 5060 Ti (16\,GB). Unless noted, language modeling uses a 6-layer, $d=384$, 6-head GPT architecture (\texttt{MiniBitGPT}, $30,018,816$ total parameters, $10,616,832$ ternary backbone parameters, tied embeddings in FP32, sequence length 256, batch size 32).
+Figures~\ref{fig:curves20k}, \ref{fig:curves_other}, and \ref{fig:bars} show the learning curves and final perplexity summaries across all three datasets. Below we report full per-dataset tables including perplexity, validation and training loss, throughput, memory usage, and exact deltas.
 
-\subsection{Experimental Protocol and Fairness Controls}
-To ensure an apples-to-apples comparison across master-weight and master-free optimizers, we enforce five controls:
+\subsection{\texttt{fineweb\_edu\_180m} --- 20,000 Steps (163.84M Unique Tokens)}
+Table~\ref{tab:fwedu20k} and Figure~\ref{fig:curves20k} summarize the longest strictly non-repeating run. Across all three seeds, \texttt{PTPT-Ortho-Pre} reaches $72.47 \pm 0.63$ validation perplexity ($71.87, 72.41, 73.13$), outperforming official \texttt{bitnet\_ste} at $74.29 \pm 0.26$ ($74.03, 74.29, 74.55$) by $-1.82$ ppl ($-2.45\%$). In the late-phase zoom (Figure~\ref{fig:curves20k}B), \texttt{PTPT-Ortho-Pre} pulls cleanly ahead of \texttt{bitnet\_ste} after step 15,000 and keeps widening the gap through step 20,000, while running $1.45\times$ faster ($21{,}886$ vs.\ $15{,}043$ tok/s), cutting peak VRAM by $2{,}160.8$\,MB ($10{,}835.5$ vs.\ $12{,}996.3$\,MB), and cutting average VRAM by $1{,}326.5$\,MB ($3{,}244.2$ vs.\ $4{,}570.7$\,MB). Original \texttt{ptpt\_orig} ($K=3\to 2\to 1$) collapses to $169.22 \pm 47.93$ ($223.70, 133.52, 150.46$), leaving \texttt{PTPT-Ortho-Pre} $-96.76$ ppl ($-57.18\%$) better with $75.9\times$ lower seed standard deviation. Relative to 16-bit \texttt{bf16} ($66.42 \pm 0.54$), \texttt{PTPT-Ortho-Pre} trades $+6.05$ ppl ($+9.11\%$) for a $10.1\times$ smaller packed backbone and $2.18\times$ smaller static training state.
+
+\begin{table}[t]
+\centering
+\caption{\texttt{fineweb\_edu\_180m} at 20,000 steps (163.84M unique tokens, \texttt{stream\_epochs = 0}, seeds $\{42,123,456\}$).}
+\label{tab:fwedu20k}
+\small
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{llcccccccc}
+\toprule
+Method & \texttt{val\_ppl} (mean$\pm$std) & \texttt{val\_loss} & \texttt{train\_loss} & ms/step & tok/s & Avg VRAM & Peak VRAM & Static State & Bits/wt \\
+\midrule
+\texttt{bf16} (ref.) & $66.42 \pm 0.54$ & $4.1959$ & $4.0239$ & $316.4$ & $25{,}895$ & $4{,}570.9$\,MB & $10{,}563.7$\,MB & $1{,}828.9$\,MB & $16.0$ \\
+\textbf{\texttt{PTPT-Ortho-Pre}} & $\mathbf{72.47 \pm 0.63}$ & $\mathbf{4.2831}$ & $\mathbf{4.1219}$ & $374.3$ & $21{,}886$ & $3{,}244.2$\,MB & $10{,}835.5$\,MB & $837.5$\,MB & $\mathbf{1.585}$ \\
+\texttt{bitnet\_ste} (off.) & $74.29 \pm 0.26$ & $4.3080$ & $4.1474$ & $544.6$ & $15{,}043$ & $4{,}570.7$\,MB & $12{,}996.3$\,MB & $1{,}828.9$\,MB & $1.585^*$ \\
+\texttt{ptpt\_orig} ($K=3\to 1$) & $169.22 \pm 47.93$ & $5.1061$ & $4.9627$ & $\mathbf{328.2}$ & $\mathbf{24{,}960}$ & $\mathbf{3{,}243.8}$\,MB & $\mathbf{10{,}835.1}$\,MB & $\mathbf{837.2}$\,MB & $\mathbf{1.585}$ \\
+\bottomrule
+\end{tabular}%
+}
+\vspace{2pt}
+\raggedright\footnotesize{$^*$\texttt{bitnet\_ste} is $1.585$ bits/weight only at inference; training keeps FP32 master weights + AdamW moments ($1{,}828.9$\,MB static).}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig1_20k_curves.png}
+\caption{\texttt{fineweb\_edu\_180m} 20,000-step learning curves (mean $\pm$ std, 3 seeds). \textbf{A:} Full trajectory. \textbf{B:} Late-phase zoom (10k--20k), where \texttt{PTPT-Ortho-Pre} passes official BitNet b1.58 STE after step 15k and finishes at $72.47 \pm 0.63$ vs.\ $74.29 \pm 0.26$.}
+\label{fig:curves20k}
+\end{figure}
+
+\subsection{\texttt{fineweb\_general} --- 10,000 Steps (81.92M Unique Tokens)}
+On un-filtered general web text (Table~\ref{tab:fwgen10k}, Figure~\ref{fig:curves_other}A), the gap to full precision narrows substantially. \texttt{PTPT-Ortho-Pre} reaches $115.43 \pm 0.92$ ($116.13, 115.76, 114.39$), only $+1.57$ ppl ($+1.38\%$) above 16-bit \texttt{bf16} ($113.86 \pm 1.60$). Notably, \texttt{PTPT-Ortho-Pre} tracks below \texttt{bf16} through the first $\sim$4,000 steps. Against official \texttt{bitnet\_ste} ($125.83 \pm 0.86$), it saves $-10.40$ ppl ($-8.26\%$), runs $1.38\times$ faster ($21{,}242$ vs.\ $15{,}414$ tok/s), saves $2{,}158.7$\,MB peak VRAM, and saves $1{,}324.8$\,MB average VRAM. Against original \texttt{ptpt\_orig} ($189.78 \pm 12.32$), it improves perplexity by $-74.36$ ppl ($-39.18\%$) with $13.4\times$ lower seed std.
+
+\begin{table}[t]
+\centering
+\caption{\texttt{fineweb\_general} at 10,000 steps (81.92M unique tokens, \texttt{stream\_epochs = 0}, seeds $\{42,123,456\}$).}
+\label{tab:fwgen10k}
+\small
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{llcccccccc}
+\toprule
+Method & \texttt{val\_ppl} (mean$\pm$std) & \texttt{val\_loss} & \texttt{train\_loss} & ms/step & tok/s & Avg VRAM & Peak VRAM & Static State & Bits/wt \\
+\midrule
+\texttt{bf16} (ref.) & $113.86 \pm 1.60$ & $4.7349$ & $4.6130$ & $313.7$ & $26{,}116$ & $3{,}949.2$\,MB & $9{,}941.2$\,MB & $1{,}828.9$\,MB & $16.0$ \\
+\textbf{\texttt{PTPT-Ortho-Pre}} & $\mathbf{115.43 \pm 0.92}$ & $\mathbf{4.7486}$ & $\mathbf{4.6252}$ & $385.7$ & $21{,}242$ & $2{,}624.4$\,MB & $10{,}215.7$\,MB & $837.5$\,MB & $\mathbf{1.585}$ \\
+\texttt{bitnet\_ste} (off.) & $125.83 \pm 0.86$ & $4.8349$ & $4.7221$ & $531.5$ & $15{,}414$ & $3{,}949.2$\,MB & $12{,}374.4$\,MB & $1{,}828.9$\,MB & $1.585^*$ \\
+\texttt{ptpt\_orig} ($K=3\to 1$) & $189.78 \pm 12.32$ & $5.2445$ & $5.1616$ & $\mathbf{324.5}$ & $\mathbf{25{,}243}$ & $\mathbf{2{,}624.0}$\,MB & $\mathbf{10{,}215.3}$\,MB & $\mathbf{837.2}$\,MB & $\mathbf{1.585}$ \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{\texttt{wikitext103} --- 10,000 Steps (81.92M Unique Tokens)}
+On lower-entropy encyclopedia text (Table~\ref{tab:wt103_10k}, Figure~\ref{fig:curves_other}B), \texttt{PTPT-Ortho-Pre} finishes at $48.32 \pm 0.17$ ($48.36, 48.47, 48.14$), again staying tightly below \texttt{bf16} during early training (steps 500--3,000) and finishing $+2.42$ ppl ($+5.26\%$) above \texttt{bf16} ($45.91 \pm 0.43$). Compared with official \texttt{bitnet\_ste} ($53.79 \pm 0.18$), \texttt{PTPT-Ortho-Pre} improves perplexity by $-5.47$ ppl ($-10.17\%$), runs $1.44\times$ faster ($22{,}243$ vs.\ $15{,}485$ tok/s), saves $2{,}158.7$\,MB peak VRAM, and saves $1{,}324.8$\,MB average VRAM. Compared with original \texttt{ptpt\_orig} ($65.08 \pm 1.16$), it improves perplexity by $-16.76$ ppl ($-25.75\%$) with $6.8\times$ lower seed std. Note that \texttt{train\_loss} slightly exceeds \texttt{val\_loss} by $+0.09$--$0.11$ nats for all four methods alike on \texttt{wikitext103} because the held-out 1M-token validation slice is slightly more regular than random batches from the 100M-token training split.
+
+\begin{table}[t]
+\centering
+\caption{\texttt{wikitext103} at 10,000 steps (81.92M unique tokens, \texttt{stream\_epochs = 0}, seeds $\{42,123,456\}$).}
+\label{tab:wt103_10k}
+\small
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{llcccccccc}
+\toprule
+Method & \texttt{val\_ppl} (mean$\pm$std) & \texttt{val\_loss} & \texttt{train\_loss} & ms/step & tok/s & Avg VRAM & Peak VRAM & Static State & Bits/wt \\
+\midrule
+\texttt{bf16} (ref.) & $45.91 \pm 0.43$ & $3.8266$ & $3.9257$ & $312.7$ & $26{,}200$ & $3{,}949.2$\,MB & $9{,}941.2$\,MB & $1{,}828.9$\,MB & $16.0$ \\
+\textbf{\texttt{PTPT-Ortho-Pre}} & $\mathbf{48.32 \pm 0.17}$ & $\mathbf{3.8779}$ & $\mathbf{3.9649}$ & $368.3$ & $22{,}243$ & $2{,}624.4$\,MB & $10{,}215.7$\,MB & $837.5$\,MB & $\mathbf{1.585}$ \\
+\texttt{bitnet\_ste} (off.) & $53.79 \pm 0.18$ & $3.9851$ & $4.0729$ & $529.0$ & $15{,}485$ & $3{,}949.2$\,MB & $12{,}374.4$\,MB & $1{,}828.9$\,MB & $1.585^*$ \\
+\texttt{ptpt\_orig} ($K=3\to 1$) & $65.08 \pm 1.16$ & $4.1755$ & $4.2837$ & $\mathbf{322.8}$ & $\mathbf{25{,}382}$ & $\mathbf{2{,}624.0}$\,MB & $\mathbf{10{,}215.3}$\,MB & $\mathbf{837.2}$\,MB & $\mathbf{1.585}$ \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig5_multidataset_curves.png}
+\caption{3-seed validation perplexity curves (mean $\pm$ std, log scale) on \textbf{A:} \texttt{fineweb\_general} (10k) and \textbf{B:} \texttt{wikitext103} (10k). On both corpora, \texttt{PTPT-Ortho-Pre} tracks beneath 16-bit BF16 early in training and stays separated from official BitNet b1.58 STE and original \texttt{PTPT} through step 10,000.}
+\label{fig:curves_other}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig2_multidataset_bars.png}
+\caption{Final validation perplexity summary (mean $\pm$ std, 3 seeds) across all three non-repeating benchmarks.}
+\label{fig:bars}
+\end{figure}
+
+\subsection{Efficiency, Memory Footprint, and Iso-Parameter vs.\ Iso-Storage}
+Figure~\ref{fig:efficiency} summarizes the latency--perplexity trade-off and GPU memory footprint at 20k steps. Across all three datasets, \texttt{PTPT-Ortho-Pre} is $1.38$--$1.45\times$ faster than official \texttt{bitnet\_ste}, saves $2{,}159$--$2{,}161$\,MB peak VRAM, saves $1{,}325$--$1{,}327$\,MB average VRAM, and reduces static training state by $2.18\times$ ($837.5$ vs.\ $1{,}828.9$\,MB).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig4_efficiency_pareto.png}
+\caption{\textbf{A:} Step latency vs.\ final validation perplexity on \texttt{fineweb\_edu\_180m} 20k (3-seed mean). \textbf{B:} GPU memory breakdown at 152.4M params (batch 32, 20k, GiB).}
+\label{fig:efficiency}
+\end{figure}
+
+Table~\ref{tab:storage} gives the exact parameter and storage breakdown. All tables above are \emph{iso-parameter} ($152.4$M total parameters), which is the hardest regime for a 1.585-bit model. With tied embeddings, position embeddings, and norms kept in BF16 ($103.5$\,MB), \texttt{PTPT-Ortho-Pre} packs its $100.74$M ternary backbone into $19.9$\,MB versus $201.3$\,MB for BF16 ($10.1\times$ backbone compression, $2.47\times$ total model compression: $123.4$ vs.\ $304.8$\,MB). Under an equal-storage budget, a ternary model would receive roughly $10\times$ more backbone capacity at inference or $6\times$ more during training.
+
+\begin{table}[t]
+\centering
+\caption{Parameter, training-state, and packed-inference storage breakdown (152M-class \texttt{MiniBitGPT}).}
+\label{tab:storage}
+\small
+\setlength{\tabcolsep}{4pt}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lccccccc}
+\toprule
+Method & Total Params & Trainable (FP) & Ternary Backbone & Model Tensors & Opt State & Static Train State & Packed Infer$^\dagger$ \\
+\midrule
+\texttt{bf16} & $152.41$\,M & $152.41$\,M & $0.00$\,M & $609.6$\,MB & $1{,}219.2$\,MB & $1{,}828.9$\,MB & $304.8$\,MB \\
+\texttt{bitnet\_ste} & $152.41$\,M & $152.41$\,M & $0.00$\,M (train) & $609.6$\,MB & $1{,}219.2$\,MB & $1{,}828.9$\,MB & $123.4$\,MB \\
+\textbf{\texttt{PTPT-Ortho-Pre}} & $152.48$\,M & $\mathbf{51.74}$\,M & $\mathbf{100.74}$\,M & $\mathbf{423.5}$\,MB & $\mathbf{413.9}$\,MB & $\mathbf{837.5}$\,MB & $\mathbf{123.4}$\,MB \\
+\bottomrule
+\end{tabular}%
+}
+\vspace{2pt}
+\raggedright\footnotesize{$^\dagger$Embeddings/pos/norms in BF16 ($103.5$\,MB) + backbone in packed $\log_2 3$-bit ternary ($19.9$\,MB) or BF16 ($201.3$\,MB).}
+\end{table}
+
+\section{Diagnostic Ablations}
+
+\paragraph{Gradient-spectrum probe.}
+To set $\tau_r$ from measured data rather than a sweep, we logged live gradients across \texttt{blocks.\{0,3,7\}.\{attn.qkv,ff1\}} over the first 200 steps on \texttt{fineweb\_edu\_180m}. Raw $r_{\mathrm{norm}}$ starts at $0.0012$ at step 1 ($\sigma_1/\sigma_{\mathrm{med}} = 1{,}581$), hits $\sigma_1/\sigma_{\mathrm{med}} = 7{,}460$ at step 10 ($r_{\mathrm{norm}} = 0.0011$), and climbs to $0.0045$ by step 200 ($0.0066$ after column preconditioning). Setting $\tau_r = 0.025$ matches this scale so each layer fades out smoothly once it leaves its low-rank high-SNR phase.
+
+\paragraph{Orthogonalization ablation ladder (seed 42).}
+Table~\ref{tab:ablation} and Figure~\ref{fig:ablation} trace each design step on FineWeb-Edu:
+\begin{itemize}
+    \item \texttt{Ortho-5} always-on (10k): reaches $523.54$ vs.\ $589.00$ ppl at step 500 ($-65.46$ ppl), then stalls at $105.08$ ppl at 10k ($+15.33$ ppl worse than direct $K=1$ without ortho at $89.75$) as it amplifies late isotropic minibatch noise.
+    \item \texttt{Ortho-Anneal} ($S=5$, fixed $15\%$ cutoff): recovers at 10k (cutoff step 1,500; $90.27$ ppl), but jumps $+17.61$ ppl behind right after step 3,000 when run at 20k ($76.37$ final ppl).
+    \item \texttt{Ortho-Auto} ($S=2$, $\alpha_{\max}=0.5$, $\tau_r=0.08$, raw-$G$ gate): removes the step-3k shock and lowers 20k perplexity from $76.37$ to $72.84$ ($-3.53$ ppl).
+    \item \texttt{PTPT-Ortho-Pre} ($\tau_r=0.025$, decoupled \texttt{ortho\_pre\_vcol}, cached $M=16$): lowers 20k perplexity further to $71.87$, speeds up latency ($382.7 \to 375.4$\,ms/step), and stays ahead of non-ortho direct $K=1$ ($71.46$) on 12 of 20 checkpoints ($-28.48$ ppl at 1k, $-21.55$ at 2k, $-6.90$ at 3k, $-5.00$ at 5k, $-1.65$ at 10k).
+\end{itemize}
+
+\begin{table}[t]
+\centering
+\caption{Orthogonalization ablation ladder on FineWeb-Edu (seed 42, exact $1.585$ bits/weight, 0 extra persistent bytes).}
+\label{tab:ablation}
+\small
+\setlength{\tabcolsep}{4pt}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{llccccccc}
+\toprule
+Variant & Horizon & $S$ & Gate / Cutoff & Pre-\texttt{v\_col} & Early ppl & Mid ppl & Final ppl & ms/step \\
+\midrule
+\texttt{Ortho-5} always-on & 10k & 5 & None & No & $523.54$ (@0.5k) & $139.24$ (@5k) & $105.08$ & $408.0$ \\
+\texttt{Ortho-Anneal} ($15\%$) & 10k & 5 & Fixed step 1.5k & No & $\mathbf{519.06}$ (@0.5k) & $\mathbf{122.69}$ (@5k) & $\mathbf{90.27}$ & $\mathbf{346.5}$ \\
+\midrule
+\texttt{Ortho-Anneal} ($15\%$) & 20k & 5 & Fixed step 3.0k & No & $\mathbf{328.15}$ (@1k) & $164.89$ (@4k) & $76.37$ & $\mathbf{345.7}$ \\
+\texttt{Ortho-Auto} & 20k & 2 & $r_{\mathrm{norm}}$, $\tau_r=0.08$ & No & $358.59$ (@1k) & $147.59$ (@4k) & $72.84$ & $382.7$ \\
+\textbf{\texttt{PTPT-Ortho-Pre}} & 20k & 2 & $r_{\mathrm{norm}}$, $\tau_r=0.025$ ($M=16$) & \textbf{Yes} & $343.63$ (@1k) & $\mathbf{146.82}$ (@4k) & $\mathbf{71.87}$ & $375.4$ \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig3_ortho_ablation.png}
+\caption{Orthogonalization ablation ladder on \texttt{fineweb\_edu\_180m} (20k, seed 42). \textbf{A:} Full 20k curve. \textbf{B:} Zoom on steps 1k--6k showing the step-3k handoff shock of fixed-cutoff \texttt{Ortho-Anneal} and its removal under self-gated \texttt{PTPT-Ortho-Auto} and \texttt{PTPT-Ortho-Pre}.}
+\label{fig:ablation}
+\end{figure}
+
+\paragraph{Earlier negative flip-rule probes.}
+Before moving to spectral voting, we screened seven discrete flip-rule modifications on the 10k horizon: movable-only selection, asymmetric exit hysteresis, a closed-loop flip-rate thermostat, counter-as-latent-residual (\texttt{CALR} and gated \texttt{CALR}), diagonal-curvature per-column thresholds, and polarized-zero direct reversal (\texttt{PZDR}). None improved validation perplexity (five negative, one null, one aborted before evaluation), suggesting that late ternary performance is not limited simply by flip mobility.
+
+\section{Discussion and Limitations}
+
+Across 36 strictly non-repeating 150M-class runs, \texttt{PTPT-Ortho-Pre} offers a consistent speed, memory, and perplexity improvement over the unmodified official BitNet b1.58 STE baseline ($-2.45\%$ to $-10.17\%$ ppl, $1.38$--$1.45\times$ faster, $-2.16$\,GB peak VRAM, $2.18\times$ smaller static training state) while fixing the collapse and seed instability of original $K=3\to 2\to 1$ \texttt{PTPT}.
+
+\noindent\textbf{Limitations.}
+\nopagebreak[4]
 \begin{enumerate}
-    \item \textbf{Iso-parameter architecture:} Every method uses the exact same \texttt{MiniBitGPT} (or 4-layer \texttt{TernaryMLPMixer} on CIFAR-10) topology, embedding initialization ($\mathcal{N}(0, 0.02^2)$), batch size, sequence length, and token budget.
-    \item \textbf{Identical activation quantization:} All ternary methods (\texttt{ptpt\_topk}, \texttt{ptpt\_4bit}, \texttt{tbp\_votes}, \texttt{bitnet\_ste}) apply the exact same \texttt{RMSNorm} and per-token absmax \texttt{INT8} activation quantizer inside every linear layer.
-    \item \textbf{Identical continuous optimizer:} Non-ternary parameters (tied token/position embeddings, norms, and vision stem/head) use the same \texttt{AdamW} schedule ($\beta = (0.9, 0.95)$, $5\%$ linear warmup, cosine decay).
-    \item \textbf{Scale-factor convention and tuned baseline:} Following \cite{ma2024bitnet}, \texttt{BitLinearSTE} uses a per-tensor \texttt{absmean} scale, whereas \texttt{tbp\_votes} and \texttt{PTPT} use a per-row scale $\gamma \in \mathbb{R}^{d_{\text{out}}\times 1}$ ($<0.03\%$ extra parameters); notably, \texttt{tbp\_votes} shares this per-row $\gamma$ and still trails \texttt{ptpt\_topk}. We also evaluate \texttt{bitnet\_ste} at a tuned higher learning rate ($\mathrm{lr}=10^{-3}$) alongside its default ($\mathrm{lr}=6\cdot 10^{-4}$).
-    \item \textbf{Equal mixed-precision benchmarking:} Speed parity is measured with \texttt{bfloat16} autocast enabled equally on \texttt{bitnet\_ste}, \texttt{tbp\_votes}, and \texttt{ptpt\_topk}.
+    \item \textbf{Model scale:} Experiments are limited to one 16\,GB RTX~5060~Ti at $152.4$M total parameters ($100.7$M ternary backbone). Billion-parameter runs and downstream zero-shot tasks remain untested.
+    \item \textbf{Gap to BF16:} At equal parameter count, \texttt{PTPT-Ortho-Pre} sits $+1.38\%$ above 16-bit BF16 on \texttt{fineweb\_general}, $+5.26\%$ on \texttt{wikitext103}, and $+9.11\%$ on \texttt{fineweb\_edu\_180m} 20k, while compressing the backbone $10.1\times$.
+    \item \textbf{Comparison to non-ortho direct $K=1$:} On seed-42 diagnostics, \texttt{PTPT-Ortho-Pre} speeds up early and mid training (winning 12 of 20 checkpoints at 20k) and lands within $+0.0056$ nats at step 20,000 ($71.87$ vs.\ $71.46$), at roughly $11\%$ higher step time.
+    \item \textbf{Shared pre-RMSNorm topology:} For strict comparability with \cite{shabani2026ptpt}, all methods share the legacy \texttt{MiniBitGPT} layout with external pre-RMSNorm blocks; absolute perplexities should be compared within this controlled suite rather than directly against external BitNet JMLR numbers.
 \end{enumerate}
-
-\subsection{TinyStories Language Modeling (3 Seeds)}
-We tokenize 30M training tokens and 500k validation tokens from TinyStories so 3,000 training steps ($24.58$M tokens) see a non-repeating stream. Table~\ref{tab:tinystories} and Figure~\ref{fig:tinystories} report mean $\pm$ std across seeds $\{42, 123, 456\}$.
-
-\begin{table}[t]
-\centering
-\caption{TinyStories 3,000-step validation results (mean $\pm$ std over 3 seeds; plus tuned $\mathrm{lr}=10^{-3}$ check at seed 42).}
-\label{tab:tinystories}
-\small
-\setlength{\tabcolsep}{4pt}
-\resizebox{\linewidth}{!}{%
-\begin{tabular}{lccccc}
-\toprule
-Method & Master & State (W+Opt) & \texttt{val\_loss} & \texttt{val\_ppl} & Zeros \\
-\midrule
-\texttt{ptpt\_topk} (Ours) & None & $1.75 \to 1.25$ B/p & $\mathbf{2.2754 \pm 0.0089}$ & $\mathbf{9.73 \pm 0.09}$ & $\mathbf{42.09\%}$ \\
-\texttt{ptpt\_4bit} (Ours) & None & $\mathbf{1.25 \to 0.75}$ B/p & $2.3827 \pm 0.0185$ & $10.83 \pm 0.21$ & $36.90\%$ \\
-\texttt{bitnet\_ste} ($\mathrm{lr}=6\cdot 10^{-4}$) & FP32+Adam & $12.0$ B/p & $2.4281 \pm 0.0135$ & $11.34 \pm 0.15$ & --- \\
-\texttt{bitnet\_ste} ($\mathrm{lr}=10^{-3}$, $n=1$) & FP32+Adam & $12.0$ B/p & $2.3135$ & $10.11$ & --- \\
-\texttt{tbp\_votes} \cite{desousa2026tbp} & None & $1.25$ B/p & $2.4799 \pm 0.0157$ & $11.94 \pm 0.19$ & $28.09\%$ \\
-\bottomrule
-\end{tabular}%
-}
-\end{table}
-
-\begin{figure}[t]
-\centering
-\includegraphics[width=0.82\linewidth]{fig1_tinystories.png}
-\caption{Validation perplexity (mean $\pm$ std, $n=3$) on TinyStories over 3,000 steps. \texttt{PTPT-TopK} stays ahead through both plane collapses ($55\%$ and $85\%$) and finishes at $9.73 \pm 0.09$.}
-\label{fig:tinystories}
-\end{figure}
-
-Both \texttt{PTPT-TopK} (9.83, 9.68, 9.68) and \texttt{PTPT-4Bit} (11.07, 10.72, 10.71) beat \texttt{bitnet\_ste} (11.34, 11.19, 11.49) and \texttt{tbp\_votes} (12.13, 11.76, 11.94) on every seed. Tuning \texttt{bitnet\_ste} to $\mathrm{lr} = 10^{-3}$ (seed 42) improves it to $10.11$ perplexity, still behind \texttt{PTPT-TopK} ($9.83$ on seed 42). In addition, \texttt{PTPT-TopK} naturally converges to $42.09\%$ zero weights versus $28.09\%$ for \texttt{tbp\_votes}.
-
-\subsection{Ablations: Plane Count, Schedule, and Update Rules}
-To verify that the balanced-ternary curriculum itself drives the gain, Figure~\ref{fig:ablations} (left) compares $K = 1$ (\texttt{tbp\_votes}, $12.13$ ppl), $K = 2 \to 1$ (\texttt{ptpt\_2to1}, $10.68$ ppl), and $K = 3 \to 2 \to 1$ (\texttt{ptpt\_topk}, $9.83$ ppl) on TinyStories (seed 42). Perplexity improves monotonically with plane count.
-
-On CIFAR-10 (4-layer MLP-Mixer, $d=192$, 20 epochs, Table~\ref{tab:cifar10} and Figure~\ref{fig:ablations} right), we isolate the update rule and annealing variants: 1-plane stochastic rounding (\texttt{dqt\_sr\_1plane}) collapses to $54.02\%$, 3-to-1 stochastic rounding reaches $61.89\%$ (dropping to $55.89\%$ after collapse), 1-plane \texttt{ECO} reaches $68.80\%$, and dense 3-to-1 \texttt{ECO} reaches $66.83\%$. Adding top-$k$ sign-voting raises \texttt{PTPT-TopK} to $73.74\%$ ($37.77\%$ zeros), close to \texttt{tbp\_votes} ($74.33\%$) and \texttt{bitnet\_ste} ($75.06\%$), with \texttt{fp32} at $80.17\%$. Early collapse ($0.35 / 0.60$, $72.21\%$), aggressive $K=1$ thresholding with residual injection ($T_1=12$, $71.81\%$), and dense leaky momentum (\texttt{ptpt\_v2}, $61.34\%$) all underperform the default schedule.
-
-\begin{table}[t]
-\centering
-\caption{CIFAR-10 update-rule and schedule ablation (4-layer MLP-Mixer, $d=192$, 20 epochs, seed 42).}
-\label{tab:cifar10}
-\small
-\setlength{\tabcolsep}{4pt}
-\resizebox{\linewidth}{!}{%
-\begin{tabular}{lcccc}
-\toprule
-Method & Best Acc (\%) & Final Acc (\%) & Zeros & Backbone State \\
-\midrule
-\texttt{fp32} (Upper bound) & 80.17 & 79.88 & --- & 12.0 B/param \\
-\texttt{bitnet\_ste} (BitNet b1.58) & 75.06 & 75.02 & --- & 12.0 B/param \\
-\texttt{tbp\_votes} ($K=1$, $T=16$) & 74.33 & 74.33 & 28.29\% & 1.25 B/param \\
-\texttt{ptpt\_topk} (Ours, $K=3\to 1$) & 73.74 & 73.74 & 37.77\% & $1.75 \to 1.25$ B/param \\
-\texttt{ptpt\_priority} (early $0.35/0.60$) & 72.21 & 72.21 & --- & $1.75 \to 1.25$ B/param \\
-\texttt{ptpt\_v3} ($T_1=12$, residual inject) & 71.81 & 71.81 & --- & $1.75 \to 1.25$ B/param \\
-\texttt{eco\_1plane} (dense \texttt{int8} EF) & 68.80 & 68.43 & 36.00\% & 1.25 B/param \\
-\texttt{ptpt\_3to1\_eco} (dense EF, no top-$k$) & 66.83 & 66.75 & 30.63\% & $1.75 \to 1.25$ B/param \\
-\texttt{ptpt\_3to1\_sr} (SR only) & 61.89 & 55.89 & 33.23\% & $0.75 \to 0.25$ B/param \\
-\texttt{ptpt\_v2} (dense leaky mom.) & 61.34 & 61.34 & 24.81\% & $1.75 \to 1.25$ B/param \\
-\texttt{dqt\_sr\_1plane} ($K=1$ SR) & 54.02 & 53.58 & 33.28\% & 0.25 B/param \\
-\bottomrule
-\end{tabular}%
-}
-\end{table}
-
-\begin{figure}[t]
-\centering
-\includegraphics[width=0.96\linewidth]{fig2_ablations.png}
-\caption{Left: Plane-count ablation on TinyStories (seed 42). Right: Update-rule ablation on CIFAR-10.}
-\label{fig:ablations}
-\end{figure}
-
-\subsection{WikiText-2 10,000-Step Long-Horizon Test}
-On WikiText-2 ($\sim$2.4M tokens), 10,000 steps correspond to $\sim$34 epochs, causing all models to overfit after $\sim$3,000 steps (Table~\ref{tab:wt2}, Figure~\ref{fig:wt2}). \texttt{PTPT-TopK} achieves the lowest overall validation perplexity ($156.96$ at step 3,250) versus \texttt{fp32} ($158.02$ at step 2,500), \texttt{tbp\_votes} ($159.44$), and \texttt{bitnet\_ste} ($178.43$). At step 10,000, \texttt{fp32} overfits to $1138.05$ ppl and \texttt{bitnet\_ste} to $265.43$, while discrete training acts as a regularizer (\texttt{tbp\_votes} $164.61$, \texttt{PTPT-TopK} $182.76$). Static model+optimizer memory drops from $343.54$\,MB (\texttt{fp32}/\texttt{bitnet\_ste}) to $242.37$\,MB (\texttt{PTPT-TopK}/\texttt{tbp\_votes}). Peak VRAM on this 10.6M model is higher for ternary layers ($8,334$\,MB vs.\ $7,890$\,MB for \texttt{fp32}) because unfused \texttt{RMSNorm} and \texttt{INT8} activation quantization cache extra intermediate tensors while $(32, 256, 50257)$ \texttt{logits} dominate VRAM; as shown next, this reverses once backbone weights dominate.
-
-\begin{table}[t]
-\centering
-\caption{WikiText-2 10,000-step long-horizon comparison (\texttt{MiniBitGPT}, 30.02M total / 10.62M backbone params).}
-\label{tab:wt2}
-\small
-\setlength{\tabcolsep}{4pt}
-\resizebox{\linewidth}{!}{%
-\begin{tabular}{lcccccc}
-\toprule
-Method & Best Loss & Best PPL & Final PPL & Static (MB) & Peak VRAM (MB) & Time (s) \\
-\midrule
-\texttt{ptpt\_topk} (Ours) & \textbf{5.0560} & \textbf{156.96} & 182.76 & \textbf{242.37} & 8,334.0 & 1,897.8 \\
-\texttt{tbp\_votes} & 5.0717 & 159.44 & \textbf{164.61} & \textbf{242.37} & 8,334.6 & 1,830.9 \\
-\texttt{fp32} (Baseline) & 5.0627 & 158.02 & 1,138.05 & 343.54 & \textbf{7,890.0} & \textbf{1,307.8} \\
-\texttt{bitnet\_ste} & 5.1842 & 178.43 & 265.43 & 343.54 & 8,439.1 & 1,779.0 \\
-\bottomrule
-\end{tabular}%
-}
-\end{table}
-
-\begin{figure}[t]
-\centering
-\includegraphics[width=0.96\linewidth]{fig4_wikitext10k.png}
-\caption{WikiText-2 10,000-step validation (left) and training (right) loss. All models overfit after $\sim$3,000 steps due to dataset repetition, with discrete updates regularizing against severe divergence.}
-\label{fig:wt2}
-\end{figure}
-
-\subsection{85M-Backbone Scale, VRAM, Speed, and Scale-Invariant $\gamma$}
-Scaling \texttt{MiniBitGPT} to 12 layers and $d=768$ ($123.75$M total / $84.93$M backbone parameters, microbatch 8, Table~\ref{tab:vram85m} and Figure~\ref{fig:vrambench} left) exposes real GPU memory savings: \texttt{PTPT-4Bit} uses $566.0$\,MB static state and $4,323.3$\,MB peak VRAM, saving $855.6$\,MB over \texttt{bitnet\_ste} ($5,178.9$\,MB peak, $1,416.18$\,MB static) and even beating \texttt{fp32} ($4,336.3$\,MB).
-
-\begin{table}[t]
-\centering
-\caption{85M-backbone ($123.75$M total) measured PyTorch static memory and peak GPU VRAM (microbatch 8).}
-\label{tab:vram85m}
-\small
-\setlength{\tabcolsep}{4pt}
-\resizebox{\linewidth}{!}{%
-\begin{tabular}{lccccc}
-\toprule
-Method & Params (MB) & Buffers (MB) & Opt State (MB) & Total Static (MB) & Peak VRAM (MB) \\
-\midrule
-\texttt{ptpt\_4bit} (Ours) & \textbf{148.06} & \textbf{121.82} & \textbf{296.12} & \textbf{566.00} & \textbf{4,323.3} \\
-\texttt{ptpt\_topk} (Ours) & \textbf{148.06} & 162.32 & \textbf{296.12} & 606.50 & 4,365.0 \\
-\texttt{fp32} (Baseline) & 472.06 & 0.00 & 944.12 & 1,416.18 & 4,336.3 \\
-\texttt{bitnet\_ste} & 472.06 & 0.00 & 944.12 & 1,416.18 & 5,178.9 \\
-\bottomrule
-\end{tabular}%
-}
-\end{table}
-
-We observed two scaling failure modes at 85M and diagnosed both:
-\begin{enumerate}
-    \item \textbf{Microbatch noise:} With batch size 8 (no accumulation), \texttt{PTPT-TopK} stalled at $59.96$ ppl (1,500 steps) vs. $29.70$ for \texttt{bitnet\_ste}. Using 4-step gradient accumulation (effective batch 32, zero extra VRAM) restored \texttt{PTPT-TopK} ahead of \texttt{bitnet\_ste} in FP32 ($33.82$ vs. $39.52$ ppl at step 750).
-    \item \textbf{Width-dependent $\gamma$ step size:} Under \texttt{bfloat16} autocast at $d=768$ (\texttt{ff2} width $3072$), the original additive $\gamma$ step ($-0.1\,\eta$) was $\sim$8\% of $\gamma_{\text{init}}$ per step, stalling \texttt{PTPT-TopK} at $49.40$ ppl (1,500 steps) vs. $13.91$ for \texttt{bitnet\_ste}. Replacing it with the scale-invariant update in Eq.~(4) immediately restored convergence ($44.24$ ppl at step 250, $27.33$ at step 500, tracking \texttt{bitnet\_ste} at $25.76$).
-\end{enumerate}
-
-Finally, Figure~\ref{fig:vrambench} (right) shows 100-step latency on the 10.6M model: \texttt{bfloat16} autocast plus the 27-entry LUT speeds \texttt{PTPT-TopK} up by $29\%$ ($218.8 \to 155.8$\,ms/step), faster than \texttt{tbp\_votes} ($158.9$\,ms/step) and \texttt{fp32} ($160.7$\,ms/step), and within $5.8\%$ of \texttt{bitnet\_ste} ($147.2$\,ms/step), while preserving TinyStories perplexity ($9.86$ vs. $10.07$ tuned \texttt{bitnet\_ste} at 3,000 steps).
-
-\begin{figure}[t]
-\centering
-\includegraphics[width=0.96\linewidth]{fig3_vram_speed.png}
-\caption{Left: 85M-backbone static state and peak GPU VRAM. Right: 100-step training latency on RTX 5060 Ti.}
-\label{fig:vrambench}
-\end{figure}
-
-\section{Discussion}
-
-The main result is that progressive balanced-ternary annealing (\texttt{PTPT-TopK}) eliminates the from-scratch language modeling gap of master-free ternary training, beating both \texttt{TBP} and BitNet STE+Adam across three seeds while discovering over $42\%$ zero weights. \texttt{PTPT-4Bit} demonstrates a practical memory-perplexity frontier, fitting vote counters into true packed 4-bit integers and cutting peak VRAM below FP32 at 85M backbone parameters.
-
-\paragraph{Limitations.}
-All experiments run on a single 16\,GB GPU up to $123.75$M total parameters ($84.93$M backbone); billion-parameter scaling and downstream zero-shot benchmarks remain untested. At 85M scale, our scale-invariant $\gamma$ fix was verified through step 500 rather than full convergence. Because PyTorch lacks native 1.58-bit matrix-multiplication kernels, we unpack weights on the fly; \texttt{PTPT} therefore delivers memory and perplexity gains rather than custom-kernel wall-clock speedups over \texttt{bitnet\_ste} in \texttt{bfloat16}. On CIFAR-10, \texttt{PTPT-TopK} ($73.74\%$) matches rather than exceeds \texttt{tbp\_votes} ($74.33\%$), indicating the multi-plane curriculum primarily benefits language modeling.
 
 \section{Conclusion}
-Representing ternary weights as $K = 3 \to 2 \to 1$ balanced-ternary planes with per-row top-$k$ sign-vote accumulation removes the need for FP32 master weights during language model pre-training while outperforming BitNet STE+Adam on TinyStories.
+
+By replacing multi-plane annealing with direct $K=1$ bilinear scale-factored ternary weights, inverse-LR vote-threshold annealing, raw-gradient-decoupled column preconditioning, and participation-ratio self-gated damped Newton--Schulz voting, \texttt{PTPT-Ortho-Pre} trains 1.58-bit language models from scratch with no master weights, no momentum buffer, and zero extra persistent state. On three non-repeating 150M corpora across three seeds, it outperforms both the official BitNet b1.58 STE baseline and the original \texttt{PTPT} curriculum on every seed while cutting training time and peak memory.
 
 \section*{Code and Data Availability}
-All source code, training scripts, plotting scripts, and raw per-seed JSON results are available in the accompanying repository.
+\begin{sloppypar}
+All source code (\texttt{ptpt/}), figure generation scripts (\texttt{scripts/plot\_paper\_v2.py}), unit tests (\texttt{scripts/test\_ortho.py}, 6/6 passing with bit-exact CUDA/Triton parity), and aggregated summary logs (\texttt{results/summary.json}) are included in the \texttt{ptptv2.1/} directory.
+\end{sloppypar}
 
 \begin{thebibliography}{9}
 \bibitem{ma2024bitnet}
 S.~Ma, H.~Wang, L.~Ma, L.~Wang, W.~Wang, S.~Huang, L.~Dong, R.~Wang, J.~Xue, and F.~Wei.
 The Era of 1-bit LLMs: All Large Language Models are in 1.58 Bits.
 \emph{arXiv preprint arXiv:2402.17764}, 2024.
+
+\bibitem{jordan2024muon}
+K.~Jordan, Y.~Jin, V.~Boza, J.~You, F.~Cesista, L.~Newhouse, and J.~Bernstein.
+Muon: An optimizer for hidden layers in neural networks.
+\emph{Technical report}, 2024.
 
 \bibitem{zhao2024dqt}
 K.~Zhao, T.~Tabaru, K.~Kobayashi, T.~Honda, M.~Yamazaki, and Y.~Tsuruoka.
@@ -294,47 +398,62 @@ ECO: Quantized Training without Full-Precision Master Weights.
 
 \bibitem{guzeldereli2026ttf}
 O.~Guzeldereli.
-Training Ternary Language Models Without Master Weights.
+Training Ternary Language Models Without Master Weights (Two-Timescale Threshold Flips).
 \emph{Preprint}, 2026.
 
 \bibitem{desousa2026tbp}
 A.~E.~N.~de Sousa.
 Ternary Backpropagation: Training and Fine-Tuning Ternary Networks Without Master Weights.
-\emph{arXiv preprint arXiv:2609.33548}, 2026.
+\emph{alphaXiv preprint}, 2026.
+
+\bibitem{shabani2026ptpt}
+L.~Shabani.
+Progressive Balanced-Ternary Annealing Closes the From-Scratch Gap in Master-Free 1.58-Bit Language Model Training.
+\emph{Preprint / PTPT v1}, December 2026.
 \end{thebibliography}
 
 \appendix
-\section{Reproducibility Notes}
-All runs used PyTorch 2.14.1+cu130 on an NVIDIA GeForce RTX 5060 Ti (16\,GB) with TF32 matmul precision enabled (\texttt{high}). Every figure in this paper can be regenerated directly from \texttt{results/*.json} by running \texttt{python plot\_figures.py}.
+\section{Complete Per-Seed Results (All 36 Runs)}
+Table~\ref{tab:perseed_all} lists final validation perplexity for each individual seed across all three datasets and four methods.
 
-\section{Per-Seed TinyStories Breakdown}
-Table~\ref{tab:perseed} lists the individual final validation loss, perplexity, and zero-weight sparsity for each seed in Table~\ref{tab:tinystories}.
-
-\begin{table}[t]
+\begin{table}[h]
 \centering
-\caption{Per-seed TinyStories 3,000-step results.}
-\label{tab:perseed}
-\begin{tabular}{lcccc}
+\caption{Per-seed final validation perplexity (\texttt{stream\_epochs = 0}).}
+\label{tab:perseed_all}
+\small
+\begin{tabular}{llcccc}
 \toprule
-Method & Seed & \texttt{val\_loss} & \texttt{val\_ppl} & Sparsity ($0$s) \\
+Dataset (Steps) & Method & Seed 42 & Seed 123 & Seed 456 & Mean $\pm$ Std \\
 \midrule
-\texttt{ptpt\_topk} & 42  & 2.2857 & 9.83 & 42.09\% \\
-\texttt{ptpt\_topk} & 123 & 2.2702 & 9.68 & 42.13\% \\
-\texttt{ptpt\_topk} & 456 & 2.2704 & 9.68 & 42.05\% \\
+\texttt{fineweb\_edu\_180m} (20k) & \texttt{bf16} & $65.90$ & $66.98$ & $66.37$ & $66.42 \pm 0.54$ \\
+\texttt{fineweb\_edu\_180m} (20k) & \texttt{PTPT-Ortho-Pre} & $71.87$ & $72.41$ & $73.13$ & $\mathbf{72.47 \pm 0.63}$ \\
+\texttt{fineweb\_edu\_180m} (20k) & \texttt{bitnet\_ste} & $74.03$ & $74.29$ & $74.55$ & $74.29 \pm 0.26$ \\
+\texttt{fineweb\_edu\_180m} (20k) & \texttt{ptpt\_orig} & $223.70$ & $133.52$ & $150.46$ & $169.22 \pm 47.93$ \\
 \midrule
-\texttt{ptpt\_4bit} & 42  & 2.4040 & 11.07 & 37.03\% \\
-\texttt{ptpt\_4bit} & 123 & 2.3725 & 10.72 & 36.96\% \\
-\texttt{ptpt\_4bit} & 456 & 2.3715 & 10.71 & 36.71\% \\
+\texttt{fineweb\_general} (10k) & \texttt{bf16} & $113.20$ & $112.70$ & $115.69$ & $113.86 \pm 1.60$ \\
+\texttt{fineweb\_general} (10k) & \texttt{PTPT-Ortho-Pre} & $116.13$ & $115.76$ & $114.39$ & $\mathbf{115.43 \pm 0.92}$ \\
+\texttt{fineweb\_general} (10k) & \texttt{bitnet\_ste} & $126.26$ & $124.83$ & $126.39$ & $125.83 \pm 0.86$ \\
+\texttt{fineweb\_general} (10k) & \texttt{ptpt\_orig} & $200.25$ & $192.90$ & $176.20$ & $189.78 \pm 12.32$ \\
 \midrule
-\texttt{bitnet\_ste} ($\mathrm{lr}=6\cdot 10^{-4}$) & 42  & 2.4279 & 11.34 & --- \\
-\texttt{bitnet\_ste} ($\mathrm{lr}=6\cdot 10^{-4}$) & 123 & 2.4147 & 11.19 & --- \\
-\texttt{bitnet\_ste} ($\mathrm{lr}=6\cdot 10^{-4}$) & 456 & 2.4416 & 11.49 & --- \\
-\midrule
-\texttt{tbp\_votes} & 42  & 2.4958 & 12.13 & 27.96\% \\
-\texttt{tbp\_votes} & 123 & 2.4644 & 11.76 & 28.20\% \\
-\texttt{tbp\_votes} & 456 & 2.4795 & 11.94 & 28.11\% \\
+\texttt{wikitext103} (10k) & \texttt{bf16} & $45.43$ & $46.26$ & $46.03$ & $45.91 \pm 0.43$ \\
+\texttt{wikitext103} (10k) & \texttt{PTPT-Ortho-Pre} & $48.36$ & $48.47$ & $48.14$ & $\mathbf{48.32 \pm 0.17}$ \\
+\texttt{wikitext103} (10k) & \texttt{bitnet\_ste} & $53.63$ & $53.77$ & $53.98$ & $53.79 \pm 0.18$ \\
+\texttt{wikitext103} (10k) & \texttt{ptpt\_orig} & $64.50$ & $64.32$ & $66.42$ & $65.08 \pm 1.16$ \\
 \bottomrule
 \end{tabular}
 \end{table}
+
+\section{Exact Hyperparameters and Software Provenance}
+\begin{sloppypar}
+All \texttt{PTPT-Ortho-Pre} runs used:
+\texttt{num\_planes=1}, \texttt{ptpt\_col\_scale=true},
+\texttt{ptpt\_k1\_thresh\_start=12.0}, \texttt{ptpt\_k1\_thresh\_end=64.0},
+\texttt{ptpt\_k1\_thresh\_schedule="inv\_lr"}, \texttt{ptpt\_ortho\_steps=2},
+\texttt{ptpt\_ortho\_blend=0.5}, \texttt{ptpt\_ortho\_eff\_rank\_thresh=0.025},
+\texttt{ptpt\_ortho\_pre\_vcol=true}, \texttt{ptpt\_ortho\_gate\_every=16},
+\texttt{lr\_disc=0.0225}, \texttt{lr\_adam=0.0006},
+\texttt{top\_k\_frac=0.25}, \texttt{bf16=true}.
+Software stack: Python 3.14.8, PyTorch 2.14.1+cu130, Triton 3.9.0, RTX~5060~Ti (16\,GB, CUDA 13.3).
+\end{sloppypar}
 
 \end{document}

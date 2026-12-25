@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ptpt-v2"
+version = "2.2.0"
+description = "PTPT v2.2: master-free balanced-ternary training with counter-as-latent-residual training, closed-loop discrete controls, faithful TBP and official BitNet b1.58 baselines"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "torch>=2.4.0",
+    "numpy>=1.26.0",
+]
+
+[project.optional-dependencies]
+gpu = ["triton>=3.0.0"]
+dev = ["pytest>=8.0.0", "triton>=3.0.0"]
+
+[project.scripts]
+ptpt-v2 = "ptpt.cli:main"
+
+[tool.setuptools]
+packages = ["ptpt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

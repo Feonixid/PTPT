@@ -1,0 +1,278 @@
+{
+  "fineweb_edu_180m__bf16": {
+    "steps": 20000,
+    "n_seeds": 3,
+    "seeds": [
+      42,
+      123,
+      456
+    ],
+    "val_ppl_mean": 66.4153,
+    "val_ppl_std": 0.5434,
+    "val_loss_mean": 4.1959,
+    "train_loss_mean": 4.0239,
+    "ms_per_step_mean": 316.36,
+    "avg_vram_mb_mean": 4570.95,
+    "peak_vram_mb_mean": 10563.72,
+    "static_state_mb": 1828.87,
+    "bits_per_param": null,
+    "per_seed_val_ppl": {
+      "42": 65.8973,
+      "123": 66.9809,
+      "456": 66.3676
+    }
+  },
+  "fineweb_edu_180m__ptpt_ortho_pre": {
+    "steps": 20000,
+    "n_seeds": 3,
+    "seeds": [
+      42,
+      123,
+      456
+    ],
+    "val_ppl_mean": 72.4683,
+    "val_ppl_std": 0.6317,
+    "val_loss_mean": 4.2831,
+    "train_loss_mean": 4.1219,
+    "ms_per_step_mean": 374.3,
+    "avg_vram_mb_mean": 3244.24,
+    "peak_vram_mb_mean": 10835.52,
+    "static_state_mb": 837.46,
+    "bits_per_param": 1.584963,
+    "per_seed_val_ppl": {
+      "42": 71.8666,
+      "123": 72.412,
+      "456": 73.1263
+    }
+  },
+  "fineweb_edu_180m__bitnet_ste": {
+    "steps": 20000,
+    "n_seeds": 3,
+    "seeds": [
+      42,
+      123,
+      456
+    ],
+    "val_ppl_mean": 74.2907,
+    "val_ppl_std": 0.2631,
+    "val_loss_mean": 4.308,
+    "train_loss_mean": 4.1474,
+    "ms_per_step_mean": 544.58,
+    "avg_vram_mb_mean": 4570.66,
+    "peak_vram_mb_mean": 12996.33,
+    "static_state_mb": 1828.87,
+    "bits_per_param": null,
+    "per_seed_val_ppl": {
+      "42": 74.0262,
+      "123": 74.2935,
+      "456": 74.5523
+    }
+  },
+  "fineweb_edu_180m__ptpt_orig": {
+    "steps": 20000,
+    "n_seeds": 3,
+    "seeds": [
+      42,
+      123,
+      456
+    ],
+    "val_ppl_mean": 169.2244,
+    "val_ppl_std": 47.9281,
+    "val_loss_mean": 5.1061,
+    "train_loss_mean": 4.9627,
+    "ms_per_step_mean": 328.2,
+    "avg_vram_mb_mean": 3243.8,
+    "peak_vram_mb_mean": 10835.08,
+    "static_state_mb": 837.23,
+    "bits_per_param": 1.584963,
+    "per_seed_val_ppl": {
+      "42": 223.6958,
+      "123": 133.5178,
+      "456": 150.4597
+    }
+  },
+  "fineweb_general__bf16": {
+    "steps": 10000,
+    "n_seeds": 3,
+    "seeds": [
+      42,
+      123,
+      456
+    ],
+    "val_ppl_mean": 113.8599,
+    "val_ppl_std": 1.6038,
+    "val_loss_mean": 4.7349,
+    "train_loss_mean": 4.613,
+    "ms_per_step_mean": 313.68,
+    "avg_vram_mb_mean": 3949.22,
+    "peak_vram_mb_mean": 9941.24,
+    "static_state_mb": 1828.87,
+    "bits_per_param": null,
+    "per_seed_val_ppl": {
+      "42": 113.1952,
+      "123": 112.6954,
+      "456": 115.6892
+    }
+  },
+  "fineweb_general__ptpt_ortho_pre": {
+    "steps": 10000,
+    "n_seeds": 3,
+    "seeds": [
+      42,
+      123,
+      456
+    ],
+    "val_ppl_mean": 115.4283,
+    "val_ppl_std": 0.9167,
+    "val_loss_mean": 4.7486,
+    "train_loss_mean": 4.6252,
+    "ms_per_step_mean": 385.66,
+    "avg_vram_mb_mean": 2624.43,
+    "peak_vram_mb_mean": 10215.71,
+    "static_state_mb": 837.46,
+    "bits_per_param": 1.584963,
+    "per_seed_val_ppl": {
+      "42": 116.1309,
+      "123": 115.7627,
+      "456": 114.3914
+    }
+  },
+  "fineweb_general__bitnet_ste": {
+    "steps": 10000,
+    "n_seeds": 3,
+    "seeds": [
+      42,
+      123,
+      456
+    ],
+    "val_ppl_mean": 125.8274,
+    "val_ppl_std": 0.8639,
+    "val_loss_mean": 4.8349,
+    "train_loss_mean": 4.7221,
+    "ms_per_step_mean": 531.48,
+    "avg_vram_mb_mean": 3949.22,
+    "peak_vram_mb_mean": 12374.4,
+    "static_state_mb": 1828.87,
+    "bits_per_param": null,
+    "per_seed_val_ppl": {
+      "42": 126.2604,
+      "123": 124.8326,
+      "456": 126.3892
+    }
+  },
+  "fineweb_general__ptpt_orig": {
+    "steps": 10000,
+    "n_seeds": 3,
+    "seeds": [
+      42,
+      123,
+      456
+    ],
+    "val_ppl_mean": 189.7845,
+    "val_ppl_std": 12.3211,
+    "val_loss_mean": 5.2445,
+    "train_loss_mean": 5.1616,
+    "ms_per_step_mean": 324.52,
+    "avg_vram_mb_mean": 2623.99,
+    "peak_vram_mb_mean": 10215.27,
+    "static_state_mb": 837.23,
+    "bits_per_param": 1.584963,
+    "per_seed_val_ppl": {
+      "42": 200.2457,
+      "123": 192.9046,
+      "456": 176.2033
+    }
+  },
+  "wikitext103__bf16": {
+    "steps": 10000,
+    "n_seeds": 3,
+    "seeds": [
+      42,
+      123,
+      456
+    ],
+    "val_ppl_mean": 45.9064,
+    "val_ppl_std": 0.4295,
+    "val_loss_mean": 3.8266,
+    "train_loss_mean": 3.9257,
+    "ms_per_step_mean": 312.67,
+    "avg_vram_mb_mean": 3949.22,
+    "peak_vram_mb_mean": 9941.24,
+    "static_state_mb": 1828.87,
+    "bits_per_param": null,
+    "per_seed_val_ppl": {
+      "42": 45.4298,
+      "123": 46.2636,
+      "456": 46.0259
+    }
+  },
+  "wikitext103__ptpt_ortho_pre": {
+    "steps": 10000,
+    "n_seeds": 3,
+    "seeds": [
+      42,
+      123,
+      456
+    ],
+    "val_ppl_mean": 48.3218,
+    "val_ppl_std": 0.1707,
+    "val_loss_mean": 3.8779,
+    "train_loss_mean": 3.9649,
+    "ms_per_step_mean": 368.29,
+    "avg_vram_mb_mean": 2624.43,
+    "peak_vram_mb_mean": 10215.71,
+    "static_state_mb": 837.46,
+    "bits_per_param": 1.584963,
+    "per_seed_val_ppl": {
+      "42": 48.3593,
+      "123": 48.4707,
+      "456": 48.1355
+    }
+  },
+  "wikitext103__bitnet_ste": {
+    "steps": 10000,
+    "n_seeds": 3,
+    "seeds": [
+      42,
+      123,
+      456
+    ],
+    "val_ppl_mean": 53.7923,
+    "val_ppl_std": 0.1761,
+    "val_loss_mean": 3.9851,
+    "train_loss_mean": 4.0729,
+    "ms_per_step_mean": 529.04,
+    "avg_vram_mb_mean": 3949.22,
+    "peak_vram_mb_mean": 12374.4,
+    "static_state_mb": 1828.87,
+    "bits_per_param": null,
+    "per_seed_val_ppl": {
+      "42": 53.6269,
+      "123": 53.7727,
+      "456": 53.9774
+    }
+  },
+  "wikitext103__ptpt_orig": {
+    "steps": 10000,
+    "n_seeds": 3,
+    "seeds": [
+      42,
+      123,
+      456
+    ],
+    "val_ppl_mean": 65.077,
+    "val_ppl_std": 1.1633,
+    "val_loss_mean": 4.1755,
+    "train_loss_mean": 4.2837,
+    "ms_per_step_mean": 322.75,
+    "avg_vram_mb_mean": 2623.99,
+    "peak_vram_mb_mean": 10215.27,
+    "static_state_mb": 837.23,
+    "bits_per_param": 1.584963,
+    "per_seed_val_ppl": {
+      "42": 64.4976,
+      "123": 64.3172,
+      "456": 66.4163
+    }
+  }
+}
