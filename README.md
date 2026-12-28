@@ -87,3 +87,23 @@ python train.py --methods ptpt_topk --datasets fineweb_edu_180m --seeds 42 \
   --ptpt-ortho-eff-rank-thresh 0.025 --ptpt-ortho-pre-vcol --ptpt-ortho-gate-every 16 \
   --data-sampling stream
 ```
+## Citation
+
+## Citation
+
+If you find this paper or codebase useful in your research, please cite the paper:
+
+```bibtex
+@article{shabani2026ptpt,
+  title={PTPT-Ortho-Pre: Effective-Rank Self-Gated Spectral Voting for Master-Free 1.58-Bit Language Model Pre-Training},
+  author={Shabani, Laerti},
+  journal={Zenodo},
+  year={2026},
+  doi={10.5281/zenodo.25731136},
+  url={https://doi.org/10.5281/zenodo.25731136}
+}
+```
+
+## License
+
+Mit license.
