@@ -87,7 +87,11 @@ python train.py --methods ptpt_topk --datasets fineweb_edu_180m --seeds 42 \
   --ptpt-ortho-eff-rank-thresh 0.025 --ptpt-ortho-pre-vcol --ptpt-ortho-gate-every 16 \
   --data-sampling stream
 ```
-## Citation
+## Zenodo
+
+Paper-DOI → [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25731136.svg)](https://doi.org/10.5281/zenodo.25731136)
+
+Software-DOI → [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25643096.svg)](https://doi.org/10.5281/zenodo.25643096)
 
 ## Citation
 
