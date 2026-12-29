@@ -89,9 +89,9 @@ python train.py --methods ptpt_topk --datasets fineweb_edu_180m --seeds 42 \
 ```
 ## Zenodo
 
-Paper-DOI → [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25731136.svg)](https://doi.org/10.5281/zenodo.25731136)
+Paper-DOI → [![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.25731136-blue)](https://doi.org/10.5281/zenodo.25731136)
 
-Software-DOI → [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25643096.svg)](https://doi.org/10.5281/zenodo.25643096)
+Software-DOI → [![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.25643096-blue)](https://doi.org/10.5281/zenodo.25643096)
 
 ## Citation
 
